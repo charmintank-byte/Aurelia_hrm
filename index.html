@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aurelia — HR Workspace</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    :root {
+      --bg: #F8F6F1;
+      --surface: #FFFFFF;
+      --stone: #EFECE4;
+      --border: #E4DFD3;
+      --ink: #1C1B18;
+      --muted: #6E6A61;
+      --forest: #1B3B2B;
+      --forest-hover: #142C20;
+      --gold: #B5945B;
+      --danger: #9B2C2C;
+      --danger-bg: #FDECEC;
+      --ok: #1E6B47;
+      --ok-bg: #E8F5EE;
+      --warn: #8A5A00;
+      --warn-bg: #FDF4E0;
+      --radius: 12px;
+      --serif: 'Cormorant Garamond', Georgia, serif;
+      --sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: var(--sans); background: var(--bg); color: var(--ink); line-height: 1.5; min-height: 100vh; }
+    h1, h2, h3, .serif { font-family: var(--serif); font-weight: 600; letter-spacing: -0.01em; }
+    button, input, select, textarea { font-family: inherit; font-size: 14px; }
+    button { cursor: pointer; }
+    .hidden { display: none !important; }
+
+    /* Layout */
+    .shell { display: grid; grid-template-columns: 248px 1fr; min-height: 100vh; }
+    .sidebar {
+      background: var(--forest); color: #F5F2EB; padding: 28px 18px;
+      display: flex; flex-direction: column; justify-content: space-between;
+      position: sticky; top: 0; height: 100vh;
+    }
+    .brand { font-family: var(--serif); font-size: 28px; font-weight: 600; letter-spacing: 0.04em; padding: 0 12px 24px; color: #F8F6F1; display: flex; align-items: center; gap: 10px; }
+    .brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--gold); display: inline-block; }
+    .nav-list { display: flex; flex-direction: column; gap: 4px; }
+    .nav-item {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 11px 14px; border-radius: 9px; color: rgba(248,246,241,0.78);
+      text-decoration: none; font-size: 14px; font-weight: 500; transition: 0.15s;
+    }
+    .nav-item:hover { background: rgba(255,255,255,0.08); color: #fff; }
+    .nav-item.active { background: rgba(255,255,255,0.14); color: #fff; }
+    .nav-pill { background: var(--gold); color: #1C1B18; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 99px; }
+
+    .sidebar-footer { border-top: 1px solid rgba(255,255,255,0.14); padding-top: 16px; }
+    .user-chip { display: flex; align-items: center; gap: 10px; padding: 8px 10px; }
+    .avatar {
+      width: 36px; height: 36px; border-radius: 50%; background: var(--gold); color: #1C1B18;
+      display: grid; place-items: center; font-weight: 600; font-size: 13px; flex-shrink: 0;
+    }
+    .user-meta { overflow: hidden; }
+    .user-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .user-role { font-size: 11px; color: rgba(248,246,241,0.7); text-transform: uppercase; letter-spacing: 0.06em; }
+    .signout-btn {
+      width: 100%; margin-top: 10px; padding: 9px 12px; border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.2); background: transparent; color: #F8F6F1; font-size: 13px;
+    }
+    .signout-btn:hover { background: rgba(255,255,255,0.1); }
+
+    /* Topbar & Content */
+    .main { display: flex; flex-direction: column; min-width: 0; }
+    .topbar {
+      position: sticky; top: 0; z-index: 20; background: rgba(248,246,241,0.92); backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border); padding: 14px 32px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .topbar-left { display: flex; align-items: center; gap: 12px; }
+    .menu-btn { display: none; background: var(--surface); border: 1px solid var(--border); padding: 7px 11px; border-radius: 8px; }
+    .page-title { font-size: 26px; line-height: 1.1; }
+    .topbar-right { display: flex; align-items: center; gap: 10px; }
+    .role-badge { font-size: 12px; font-weight: 600; padding: 5px 11px; border-radius: 99px; background: var(--stone); color: var(--forest); border: 1px solid var(--border); text-transform: uppercase; letter-spacing: 0.05em; }
+    .content { padding: 28px 32px 48px; max-width: 1220px; width: 100%; margin: 0 auto; }
+
+    /* Cards, Grids & Controls */
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px; }
+    .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; gap: 12px; }
+    .card-title { font-size: 21px; }
+    .stat-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+    .stat-value { font-family: var(--serif); font-size: 36px; font-weight: 600; margin-top: 6px; line-height: 1.1; }
+    .stat-sub { font-size: 12px; color: var(--muted); margin-top: 6px; }
+    .stack { display: flex; flex-direction: column; gap: 18px; }
+    .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+    .btn {
+      padding: 9px 16px; border-radius: 8px; border: 1px solid transparent;
+      font-weight: 500; transition: 0.15s; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn-primary { background: var(--forest); color: #fff; }
+    .btn-primary:hover { background: var(--forest-hover); }
+    .btn-secondary { background: var(--surface); border-color: var(--border); color: var(--ink); }
+    .btn-secondary:hover { background: var(--stone); }
+    .btn-danger { background: var(--danger-bg); color: var(--danger); border-color: #F5C2C2; }
+    .btn-sm { padding: 6px 11px; font-size: 12px; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+    .field label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .input, select, textarea {
+      width: 100%; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: #fff; color: var(--ink);
+    }
+    .input:focus, select:focus, textarea:focus { outline: 2px solid rgba(27,59,43,0.2); border-color: var(--forest); }
+
+    /* Tables & Badges */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    td { padding: 12px; border-bottom: 1px solid var(--stone); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    .badge { display: inline-block; padding: 3px 9px; border-radius: 99px; font-size: 11.5px; font-weight: 600; text-transform: capitalize; }
+    .badge-ok { background: var(--ok-bg); color: var(--ok); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn); }
+    .badge-danger { background: var(--danger-bg); color: var(--danger); }
+    .badge-neutral { background: var(--stone); color: var(--muted); }
+
+    /* Sign In Page */
+    .auth-screen {
+      min-height: 100vh; display: grid; grid-template-columns: 1.05fr 1fr; background: var(--bg);
+    }
+    .auth-hero {
+      background: var(--forest); color: #F8F6F1; padding: 56px;
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .auth-hero h1 { font-size: 52px; line-height: 1.08; max-width: 460px; margin-top: 24px; }
+    .auth-hero p { color: rgba(248,246,241,0.75); max-width: 420px; margin-top: 16px; }
+    .auth-panel { display: grid; place-items: center; padding: 32px; }
+    .auth-box { width: 100%; max-width: 410px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 34px; }
+    .alert { padding: 12px 14px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; }
+    .alert-warn { background: var(--warn-bg); color: var(--warn); border: 1px solid #F0D9A8; }
+    .alert-danger { background: var(--danger-bg); color: var(--danger); border: 1px solid #F5C2C2; }
+    .alert-ok { background: var(--ok-bg); color: var(--ok); border: 1px solid #BCE0CC; }
+
+    /* Modal & Drawer */
+    .overlay {
+      position: fixed; inset: 0; background: rgba(28,27,24,0.45); z-index: 50;
+      display: grid; place-items: center; padding: 20px;
+    }
+    .modal { background: var(--surface); border-radius: 14px; max-width: 560px; width: 100%; padding: 26px; max-height: 90vh; overflow-y: auto; }
+    .toast {
+      position: fixed; bottom: 24px; right: 24px; z-index: 60;
+      background: var(--forest); color: #fff; padding: 12px 18px; border-radius: 10px;
+      font-size: 13.5px; box-shadow: 0 10px 30px rgba(0,0,0,0.18);
+    }
+
+    @media (max-width: 900px) {
+      .shell { grid-template-columns: 1fr; }
+      .sidebar { position: fixed; left: -260px; width: 248px; z-index: 40; transition: left 0.2s; }
+      .sidebar.open { left: 0; }
+      .menu-btn { display: inline-flex; }
+      .auth-screen { grid-template-columns: 1fr; }
+      .auth-hero { display: none; }
+      .grid-3, .grid-2 { grid-template-columns: 1fr; }
+      .topbar, .content { padding-left: 18px; padding-right: 18px; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- SIGN IN VIEW (#signin) -->
+  <div id="auth-view" class="auth-screen hidden">
+    <div class="auth-hero">
+      <div class="brand" style="padding:0;"><span class="brand-dot"></span>AURELIA</div>
+      <div>
+        <div class="stat-label" style="color:var(--gold);">People &amp; Operations</div>
+        <h1>Thoughtful human resources, built for daily clarity.</h1>
+        <p>Attendance, team leave approvals, private payroll records, and employee documents unified in one secure workspace.</p>
+      </div>
+      <div style="font-size:12px; color:rgba(248,246,241,0.6);">Secured with PostgreSQL Row-Level Security</div>
+    </div>
+    <div class="auth-panel">
+      <div class="auth-box">
+        <h2 style="font-size:32px; margin-bottom:6px;">Sign in</h2>
+        <p style="font-size:13.5px; color:var(--muted); margin-bottom:22px;">Use your work email and password to access Aurelia.</p>
+        <div id="config-warning" class="alert alert-warn hidden">
+          Workspace connection is not configured yet. Open <strong>index.html</strong> and replace <code>SUPABASE_CONFIG.url</code> and <code>publishableKey</code> with your Supabase project credentials.
+        </div>
+        <div id="auth-error" class="alert alert-danger hidden"></div>
+        <form id="signin-form">
+          <div class="field">
+            <label for="login-email">Work Email</label>
+            <input id="login-email" class="input" type="email" placeholder="name@company.com" required />
+          </div>
+          <div class="field">
+            <label for="login-password">Password</label>
+            <input id="login-password" class="input" type="password" placeholder="••••••••" required />
+          </div>
+          <button id="login-submit" class="btn btn-primary" style="width:100%; justify-content:center; padding:11px;" type="submit">
+            Sign in to workspace
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- AUTHENTICATED SHELL -->
+  <div id="app-shell" class="shell hidden">
+    <aside id="sidebar" class="sidebar">
+      <div>
+        <div class="brand"><span class="brand-dot"></span>AURELIA</div>
+        <nav class="nav-list" id="nav-list">
+          <a class="nav-item" href="#overview" data-route="overview">Overview</a>
+          <a class="nav-item" href="#attendance" data-route="attendance">Attendance</a>
+          <a class="nav-item" href="#leave" data-route="leave">Leave <span id="nav-leave-badge" class="nav-pill hidden">0</span></a>
+          <a class="nav-item" href="#payroll" data-route="payroll">Payroll</a>
+          <a class="nav-item" href="#directory" data-route="directory">Directory</a>
+          <a class="nav-item" href="#profile" data-route="profile">Profile &amp; Vault</a>
+        </nav>
+      </div>
+      <div class="sidebar-footer">
+        <div class="user-chip">
+          <div class="avatar" id="sb-avatar">--</div>
+          <div class="user-meta">
+            <div class="user-name" id="sb-name">Loading...</div>
+            <div class="user-role" id="sb-role">Employee</div>
+          </div>
+        </div>
+        <button id="signout-btn" class="signout-btn">Sign out</button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menu-btn" class="menu-btn">Menu</button>
+          <h1 id="topbar-title" class="page-title">Overview</h1>
+        </div>
+        <div class="topbar-right">
+          <span id="topbar-role" class="role-badge">Employee</span>
+        </div>
+      </header>
+      <main id="page-root" class="content"></main>
+    </div>
+  </div>
+
+  <!-- MODAL CONTAINER -->
+  <div id="modal-overlay" class="overlay hidden">
+    <div id="modal-box" class="modal"></div>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script>
+    // =========================================================================
+    // STEP 4 CONFIG: PASTE YOUR REAL SUPABASE PROJECT URL & PUBLISHABLE KEY HERE
+    // =========================================================================
+    const SUPABASE_CONFIG = window.__AURELIA_CONFIG__ || {
+      url: 'https://nyaweuaanqzvlvbnxfzs.supabase.co',
+      publishableKey: 'sb_publishable_qKdoPWMU2qsScF1sI2XKRQ_-trIr-h2'
+    };
+
+    const isConfigured =
+      SUPABASE_CONFIG.url.startsWith('https://') &&
+      !SUPABASE_CONFIG.url.includes('YOUR_PROJECT_ID') &&
+      !SUPABASE_CONFIG.publishableKey.includes('YOUR_SUPABASE_');
+
+    const db = isConfigured
+      ? window.supabase.createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.publishableKey)
+      : null;
+
+    // Application State
+    const state = {
+      session: null,
+      me: null,
+      compensation: null,
+      attendance: [],
+      leaveBalances: [],
+      leaveRequests: [],
+      payslips: [],
+      directory: [],
+      documents: [],
+      announcements: [],
+      maskPayroll: true,
+      shiftTimerId: null
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const esc = (str) => String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    const fmtMoney = (n) => state.maskPayroll ? '••••••' : '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const fmtRole = (r) => ({ hr_admin: 'HR Admin', manager: 'Manager', employee: 'Employee' }[r] || r);
+    const initials = (f, l) => ((f?.[0] || '') + (l?.[0] || '')).toUpperCase() || '?';
+
+    function showToast(msg) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => el.classList.add('hidden'), 3200);
+    }
+
+    function openModal(html) {
+      $('modal-box').innerHTML = html;
+      $('modal-overlay').classList.remove('hidden');
+    }
+    function closeModal() { $('modal-overlay').classList.add('hidden'); }
+    $('modal-overlay').addEventListener('click', (e) => { if (e.target === $('modal-overlay')) closeModal(); });
+    $('menu-btn').addEventListener('click', () => $('sidebar').classList.toggle('open'));
+
+    function countWeekdays(startStr, endStr) {
+      const s = new Date(startStr + 'T00:00:00'), e = new Date(endStr + 'T00:00:00');
+      if (isNaN(s) || isNaN(e) || e < s) return 0;
+      let days = 0;
+      for (let d = new Date(s); d <= e; d.setDate(d.getDate() + 1)) {
+        const wd = d.getDay();
+        if (wd !== 0 && wd !== 6) days++;
+      }
+      return days;
+    }
+
+    // =========================================================================
+    // DATA LAYER (POSTGRESQL + STORAGE VIA SUPABASE)
+    // =========================================================================
+    async function loadWorkspaceData() {
+      const uid = state.session.user.id;
+      const { data: me, error: meErr } = await db
+        .from('employees')
+        .select('*, department:departments(name)')
+        .eq('auth_user_id', uid)
+        .single();
+
+      if (meErr || !me) {
+        throw new Error(`Signed in as ${state.session.user.email}, but no row in "employees" matches auth_user_id = ${uid}. Run 02_seed_users.sql first.`);
+      }
+      state.me = me;
+
+      const [comp, att, bal, reqs, pay, dir, docs, ann] = await Promise.all([
+        db.from('employee_compensation').select('*').eq('employee_id', me.id).maybeSingle(),
+        db.from('attendance_logs').select('*, employee:employees!employee_id(first_name, last_name, employee_code)').order('work_date', { ascending: false }).limit(60),
+        db.from('leave_balances').select('*').eq('employee_id', me.id).order('type'),
+        db.from('leave_requests').select('*, employee:employees!employee_id(first_name, last_name, job_title, employee_code)').order('created_at', { ascending: false }),
+        db.from('payslips').select('*, employee:employees!employee_id(first_name, last_name, employee_code)').order('pay_date', { ascending: false }),
+        db.from('directory_view').select('*').order('first_name'),
+        db.from('employee_documents').select('*').eq('employee_id', me.id).order('uploaded_at', { ascending: false }),
+        db.from('announcements').select('*').order('pinned', { ascending: false }).order('created_at', { ascending: false }).limit(5)
+      ]);
+
+      state.compensation = comp.data || null;
+      state.attendance = att.data || [];
+      state.leaveBalances = bal.data || [];
+      state.leaveRequests = reqs.data || [];
+      state.payslips = pay.data || [];
+      state.directory = dir.data || [];
+      state.documents = docs.data || [];
+      state.announcements = ann.data || [];
+
+      // Update sidebar & badges
+      $('sb-avatar').textContent = initials(me.first_name, me.last_name);
+      $('sb-name').textContent = `${me.first_name} ${me.last_name}`;
+      $('sb-role').textContent = fmtRole(me.role);
+      $('topbar-role').textContent = fmtRole(me.role);
+
+      const pendingApprovals = state.leaveRequests.filter((r) => r.status === 'pending' && r.employee_id !== me.id).length;
+      const badge = $('nav-leave-badge');
+      if (pendingApprovals > 0 && me.role !== 'employee') {
+        badge.textContent = pendingApprovals;
+        badge.classList.remove('hidden');
+      } else {
+        badge.classList.add('hidden');
+      }
+    }
+
+    function getTodayShift() {
+      const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      return state.attendance.find((a) => a.employee_id === state.me.id && a.work_date === todayIST);
+    }
+
+    // =========================================================================
+    // PAGE RENDERERS (6 AUTHENTICATED PAGES + SIGN IN = 7 PAGES)
+    // =========================================================================
+    function renderOverview() {
+      const shift = getTodayShift();
+      const annual = state.leaveBalances.find((b) => b.type === 'annual');
+      const annualRem = annual ? (Number(annual.total_days) - Number(annual.used_days)).toFixed(1) : '0';
+      const pendingCount = state.leaveRequests.filter((r) => r.status === 'pending').length;
+      const latestPay = state.payslips.find((p) => p.employee_id === state.me.id);
+
+      $('page-root').innerHTML = `
+        <div class="stack">
+          <div class="grid-3">
+            <div class="card">
+              <div class="stat-label">Today's Shift</div>
+              <div class="stat-value" id="live-shift-clock">${shift ? (shift.clock_out ? 'Completed' : 'Active') : 'Not Clocked In'}</div>
+              <div class="stat-sub">${shift ? `Clock-in: ${new Date(shift.clock_in).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})} (${shift.mode})` : 'Shift threshold: 09:15 IST'}</div>
+              <div class="row" style="margin-top:14px;">
+                ${!shift ? `
+                  <button class="btn btn-primary btn-sm" onclick="handleClockIn('office')">Clock In (Office)</button>
+                  <button class="btn btn-secondary btn-sm" onclick="handleClockIn('remote')">Clock In (Remote)</button>
+                ` : !shift.clock_out ? `
+                  <button class="btn btn-danger btn-sm" onclick="handleClockOut('${shift.id}')">Clock Out</button>
+                ` : `<span class="badge badge-ok">Shift Logged</span>`}
+              </div>
+            </div>
+            <div class="card">
+              <div class="stat-label">Annual Leave Remaining</div>
+              <div class="stat-value">${annualRem} <span style="font-size:18px; color:var(--muted);">days</span></div>
+              <div class="stat-sub">${pendingCount} pending request(s) in queue</div>
+              <div style="margin-top:14px;"><a class="btn btn-secondary btn-sm" style="text-decoration:none;" href="#leave">Manage Leave</a></div>
+            </div>
+            <div class="card">
+              <div class="stat-label">Latest Net Pay</div>
+              <div class="stat-value">${latestPay ? fmtMoney(latestPay.net_pay) : '—'}</div>
+              <div class="stat-sub">${latestPay ? `Paid on ${latestPay.pay_date}` : 'No payslips issued yet'}</div>
+              <div style="margin-top:14px;"><a class="btn btn-secondary btn-sm" style="text-decoration:none;" href="#payroll">View Payroll</a></div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">Company Announcements</h2></div>
+              <div class="stack">
+                ${state.announcements.length ? state.announcements.map((a) => `
+                  <div style="padding-bottom:12px; border-bottom:1px solid var(--stone);">
+                    <div style="font-weight:600;">${esc(a.title)}</div>
+                    <p style="font-size:13.5px; color:var(--muted); margin-top:4px;">${esc(a.body)}</p>
+                  </div>
+                `).join('') : '<p style="color:var(--muted); font-size:13.5px;">No announcements posted.</p>'}
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2 class="card-title">Quick Team Snapshot</h2>
+                <a href="#directory" style="font-size:13px; color:var(--forest);">Open Directory →</a>
+              </div>
+              <p style="font-size:13.5px; color:var(--muted); margin-bottom:14px;">Active workspace members visible in your organization.</p>
+              <div class="stack" style="gap:10px;">
+                ${state.directory.slice(0, 4).map((d) => `
+                  <div class="row" style="justify-content:space-between;">
+                    <div>
+                      <div style="font-weight:600; font-size:14px;">${esc(d.first_name)} ${esc(d.last_name)}</div>
+                      <div style="font-size:12px; color:var(--muted);">${esc(d.job_title)} · ${esc(d.department_name || 'General')}</div>
+                    </div>
+                    <span class="badge badge-neutral">${fmtRole(d.role)}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      // Start live shift timer if clocked in
+      clearInterval(state.shiftTimerId);
+      if (shift && !shift.clock_out) {
+        const updateTimer = () => {
+          const el = $('live-shift-clock');
+          if (!el) return clearInterval(state.shiftTimerId);
+          const sec = Math.max(0, Math.floor((Date.now() - new Date(shift.clock_in).getTime()) / 1000));
+          const h = String(Math.floor(sec / 3600)).padStart(2, '0');
+          const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+          const s = String(sec % 60).padStart(2, '0');
+          el.textContent = `${h}:${m}:${s}`;
+        };
+        updateTimer();
+        state.shiftTimerId = setInterval(updateTimer, 1000);
+      }
+    }
+
+    function renderAttendance() {
+      const shift = getTodayShift();
+      $('page-root').innerHTML = `
+        <div class="stack">
+          <div class="card row" style="justify-content:space-between;">
+            <div>
+              <h2 class="card-title">Daily Attendance</h2>
+              <p style="font-size:13px; color:var(--muted);">Duplicate check-ins are prevented by PostgreSQL. Clock-ins after 09:15 IST are auto-flagged Late.</p>
+            </div>
+            <div class="row">
+              ${!shift ? `
+                <button class="btn btn-primary" onclick="handleClockIn('office')">Clock In · Office</button>
+                <button class="btn btn-secondary" onclick="handleClockIn('remote')">Clock In · Remote</button>
+              ` : !shift.clock_out ? `
+                <button class="btn btn-danger" onclick="handleClockOut('${shift.id}')">Clock Out Now</button>
+              ` : `<span class="badge badge-ok">Today's Shift Complete</span>`}
+              <button class="btn btn-secondary" onclick="exportAttendanceCSV()">Export CSV</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">${state.me.role === 'hr_admin' ? 'All Organization Logs' : state.me.role === 'manager' ? 'My & Team Attendance Logs' : 'My Attendance Logs'}</h2>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Date</th><th>Employee</th><th>Clock In</th><th>Clock Out</th><th>Mode</th><th>Status</th></tr></thead>
+                <tbody>
+                  ${state.attendance.length ? state.attendance.map((a) => `
+                    <tr>
+                      <td><strong>${esc(a.work_date)}</strong></td>
+                      <td>${esc(a.employee ? `${a.employee.first_name} ${a.employee.last_name}` : '—')}</td>
+                      <td>${new Date(a.clock_in).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</td>
+                      <td>${a.clock_out ? new Date(a.clock_out).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : 'Active'}</td>
+                      <td style="text-transform:capitalize;">${esc(a.mode)}</td>
+                      <td><span class="badge ${a.status === 'present' ? 'badge-ok' : 'badge-warn'}">${esc(a.status)}</span></td>
+                    </tr>
+                  `).join('') : '<tr><td colspan="6" style="color:var(--muted);">No attendance logs recorded yet.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderLeave() {
+      const canReview = state.me.role === 'manager' || state.me.role === 'hr_admin';
+      $('page-root').innerHTML = `
+        <div class="stack">
+          <div class="grid-3">
+            ${state.leaveBalances.map((b) => `
+              <div class="card">
+                <div class="stat-label">${esc(b.type)} Leave (${b.year})</div>
+                <div class="stat-value">${(Number(b.total_days) - Number(b.used_days)).toFixed(1)} <span style="font-size:17px; color:var(--muted);">/ ${b.total_days}</span></div>
+                <div class="stat-sub">Used: ${b.used_days} days</div>
+              </div>
+            `).join('')}
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:14px;">Submit Leave Request</h2>
+              <form id="leave-form" onsubmit="handleLeaveSubmit(event)">
+                <div class="field">
+                  <label>Leave Type</label>
+                  <select id="lv-type" required>
+                    <option value="annual">Annual Leave</option>
+                    <option value="sick">Sick Leave</option>
+                    <option value="personal">Personal Leave</option>
+                  </select>
+                </div>
+                <div class="grid-2">
+                  <div class="field"><label>Start Date</label><input id="lv-start" class="input" type="date" required onchange="updateLeaveDays()" /></div>
+                  <div class="field"><label>End Date</label><input id="lv-end" class="input" type="date" required onchange="updateLeaveDays()" /></div>
+                </div>
+                <div id="lv-days-note" style="font-size:12.5px; color:var(--forest); margin-bottom:12px;">Select dates to calculate business days.</div>
+                <div class="field"><label>Reason</label><textarea id="lv-reason" rows="2" placeholder="Optional note for your manager"></textarea></div>
+                <button class="btn btn-primary" type="submit">Submit Request</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:14px;">${canReview ? 'Team & Personal Requests' : 'My Leave Requests'}</h2>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Employee</th><th>Type &amp; Dates</th><th>Days</th><th>Status</th>${canReview ? '<th>Action</th>' : ''}</tr></thead>
+                  <tbody>
+                    ${state.leaveRequests.length ? state.leaveRequests.map((r) => `
+                      <tr>
+                        <td><strong>${esc(r.employee ? `${r.employee.first_name} ${r.employee.last_name}` : '—')}</strong></td>
+                        <td><span style="text-transform:capitalize;">${esc(r.type)}</span><div style="font-size:12px; color:var(--muted);">${esc(r.start_date)} → ${esc(r.end_date)}</div></td>
+                        <td>${r.business_days}</td>
+                        <td><span class="badge ${r.status === 'approved' ? 'badge-ok' : r.status === 'declined' ? 'badge-danger' : 'badge-warn'}">${esc(r.status)}</span></td>
+                        ${canReview ? `
+                          <td>
+                            ${r.status === 'pending' && r.employee_id !== state.me.id ? `
+                              <div class="row" style="gap:6px;">
+                                <button class="btn btn-primary btn-sm" onclick="handleReviewLeave('${r.id}', 'approved')">Approve</button>
+                                <button class="btn btn-danger btn-sm" onclick="handleReviewLeave('${r.id}', 'declined')">Decline</button>
+                              </div>
+                            ` : '—'}
+                          </td>
+                        ` : ''}
+                      </tr>
+                    `).join('') : `<tr><td colspan="${canReview ? 5 : 4}" style="color:var(--muted);">No leave requests found.</td></tr>`}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderPayroll() {
+      const comp = state.compensation;
+      const isHR = state.me.role === 'hr_admin';
+      $('page-root').innerHTML = `
+        <div class="stack">
+          <div class="card row" style="justify-content:space-between;">
+            <div>
+              <div class="stat-label">Annual Base Compensation</div>
+              <div class="stat-value">${comp ? fmtMoney(comp.annual_salary) : '—'}</div>
+              <div class="stat-sub">${comp ? `Bank: ${esc(comp.bank_name || 'On file')} (•••• ${esc(comp.bank_account_last4 || '0000')}) · 401(k): ${comp.contribution_401k_pct}%` : 'Compensation profile not configured'}</div>
+            </div>
+            <div class="row">
+              <button class="btn btn-secondary" onclick="togglePayrollMask()">${state.maskPayroll ? 'Reveal Figures' : 'Hide Figures'}</button>
+              ${isHR ? `<button class="btn btn-primary" onclick="openIssuePayslipModal()">+ Issue Payslip</button>` : ''}
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 class="card-title" style="margin-bottom:14px;">${isHR ? 'Organization Payslips' : 'My Payslips'}</h2>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Pay Date</th><th>Employee</th><th>Period</th><th>Gross</th><th>Net Pay</th><th>Action</th></tr></thead>
+                <tbody>
+                  ${state.payslips.length ? state.payslips.map((p) => `
+                    <tr>
+                      <td><strong>${esc(p.pay_date)}</strong></td>
+                      <td>${esc(p.employee ? `${p.employee.first_name} ${p.employee.last_name}` : '—')}</td>
+                      <td>${esc(p.pay_period_start)} → ${esc(p.pay_period_end)}</td>
+                      <td>${fmtMoney(p.gross_pay)}</td>
+                      <td><strong>${fmtMoney(p.net_pay)}</strong></td>
+                      <td><button class="btn btn-secondary btn-sm" onclick="viewPayslip('${p.id}')">Inspect</button></td>
+                    </tr>
+                  `).join('') : '<tr><td colspan="6" style="color:var(--muted);">No payslips found.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderDirectory() {
+      const depts = [...new Set(state.directory.map((d) => d.department_name).filter(Boolean))];
+      $('page-root').innerHTML = `
+        <div class="stack">
+          <div class="card row">
+            <input id="dir-search" class="input" style="max-width:340px;" placeholder="Search name, title, or email..." oninput="filterDirectory()" />
+            <select id="dir-dept" style="max-width:220px;" onchange="filterDirectory()">
+              <option value="">All Departments</option>
+              ${depts.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('')}
+            </select>
+          </div>
+          <div id="dir-grid" class="grid-3"></div>
+        </div>
+      `;
+      filterDirectory();
+    }
+
+    function filterDirectory() {
+      const q = ($('dir-search')?.value || '').toLowerCase();
+      const dept = $('dir-dept')?.value || '';
+      const filtered = state.directory.filter((d) =>
+        (!dept || d.department_name === dept) &&
+        (`${d.first_name} ${d.last_name} ${d.job_title} ${d.work_email}`.toLowerCase().includes(q))
+      );
+      $('dir-grid').innerHTML = filtered.length ? filtered.map((d) => `
+        <div class="card">
+          <div class="row" style="justify-content:space-between; margin-bottom:12px;">
+            <div class="avatar">${initials(d.first_name, d.last_name)}</div>
+            <span class="badge badge-neutral">${fmtRole(d.role)}</span>
+          </div>
+          <h3 style="font-size:21px;">${esc(d.first_name)} ${esc(d.last_name)}</h3>
+          <div style="font-size:13px; color:var(--muted); margin-bottom:10px;">${esc(d.job_title)} · ${esc(d.department_name || 'General')}</div>
+          <div style="font-size:12.5px; color:var(--muted);">📍 ${esc(d.location || 'Remote')}</div>
+          <div style="font-size:12.5px; color:var(--muted); margin-bottom:14px;">Manager: ${esc(d.manager_name || '—')}</div>
+          <button class="btn btn-secondary btn-sm" onclick="navigator.clipboard.writeText('${esc(d.work_email)}'); showToast('Copied ${esc(d.work_email)}');">Copy Email</button>
+        </div>
+      `).join('') : '<div class="card">No matching employees found.</div>';
+    }
+
+    function renderProfile() {
+      const m = state.me;
+      const pct = state.compensation ? Number(state.compensation.contribution_401k_pct) : 6;
+      $('page-root').innerHTML = `
+        <div class="grid-2">
+          <div class="card">
+            <h2 class="card-title" style="margin-bottom:14px;">Personal Details &amp; Security</h2>
+            <form onsubmit="handleSaveProfile(event)">
+              <div class="field"><label>Employee Code</label><input class="input" value="${esc(m.employee_code)}" disabled /></div>
+              <div class="field"><label>Phone</label><input id="pf-phone" class="input" value="${esc(m.phone || '')}" /></div>
+              <div class="field"><label>Emergency Contact Name</label><input id="pf-em-name" class="input" value="${esc(m.emergency_contact_name || '')}" /></div>
+              <div class="field"><label>Emergency Contact Phone</label><input id="pf-em-phone" class="input" value="${esc(m.emergency_contact_phone || '')}" /></div>
+              <label class="row" style="margin:12px 0; font-size:13.5px;">
+                <input id="pf-2fa" type="checkbox" ${m.two_factor_enabled ? 'checked' : ''} /> Enable 2FA security preference
+              </label>
+              <label class="row" style="margin-bottom:16px; font-size:13.5px;">
+                <input id="pf-alerts" type="checkbox" ${m.login_alerts_enabled ? 'checked' : ''} /> Email alerts on new sign-in
+              </label>
+              <button class="btn btn-primary" type="submit">Save Profile</button>
+            </form>
+          </div>
+
+          <div class="stack">
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:10px;">401(k) Contribution</h2>
+              <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">Employees may adjust retirement contributions; base salary remains HR-locked at the database layer.</p>
+              <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+                <span>Contribution Rate</span>
+                <strong id="k401-val">${pct}%</strong>
+              </div>
+              <input id="k401-range" type="range" min="0" max="25" step="0.5" value="${pct}" style="width:100%; margin-bottom:14px;" oninput="$('k401-val').textContent = this.value + '%'" />
+              <button class="btn btn-secondary" onclick="handleSave401k()">Update 401(k)</button>
+            </div>
+
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:10px;">Private Document Vault</h2>
+              <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">Stored privately in Supabase Storage (<code>hr-documents</code>) with signed expiring links.</p>
+              <form class="row" style="margin-bottom:16px;" onsubmit="handleUploadDoc(event)">
+                <input id="doc-file" type="file" required style="flex:1;" />
+                <button class="btn btn-primary btn-sm" type="submit">Upload</button>
+              </form>
+              <div class="stack" style="gap:8px;">
+                ${state.documents.length ? state.documents.map((doc) => `
+                  <div class="row" style="justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--stone);">
+                    <span style="font-size:13.5px; font-weight:500;">${esc(doc.title)}</span>
+                    <button class="btn btn-secondary btn-sm" onclick="handleOpenDoc('${esc(doc.file_path)}')">Open</button>
+                  </div>
+                `).join('') : '<p style="font-size:13px; color:var(--muted);">No files uploaded yet.</p>'}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // ACTIONS (DATABASE WRITES)
+    // =========================================================================
+    async function handleClockIn(mode) {
+      const { error } = await db.from('attendance_logs').insert({ employee_id: state.me.id, mode });
+      if (error) return showToast(error.message);
+      showToast(`Clocked in (${mode})`);
+      await loadWorkspaceData();
+      renderCurrentRoute();
+    }
+
+    async function handleClockOut(logId) {
+      const { error } = await db.from('attendance_logs').update({ clock_out: new Date().toISOString() }).eq('id', logId);
+      if (error) return showToast(error.message);
+      showToast('Clocked out successfully');
+      await loadWorkspaceData();
+      renderCurrentRoute();
+    }
+
+    function exportAttendanceCSV() {
+      const rows = [['Date', 'Employee', 'Clock In', 'Clock Out', 'Mode', 'Status']];
+      state.attendance.forEach((a) => rows.push([
+        a.work_date,
+        a.employee ? `${a.employee.first_name} ${a.employee.last_name}` : '',
+        a.clock_in, a.clock_out || '', a.mode, a.status
+      ]));
+      const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+      a.download = 'aurelia-attendance.csv';
+      a.click();
+    }
+
+    function updateLeaveDays() {
+      const days = countWeekdays($('lv-start').value, $('lv-end').value);
+      $('lv-days-note').textContent = days > 0 ? `Calculated business days: ${days}` : 'End date must be on or after start date.';
+    }
+
+    async function handleLeaveSubmit(e) {
+      e.preventDefault();
+      const start_date = $('lv-start').value, end_date = $('lv-end').value;
+      const business_days = countWeekdays(start_date, end_date);
+      if (business_days <= 0) return showToast('Select at least 1 weekday.');
+      const { error } = await db.from('leave_requests').insert({
+        employee_id: state.me.id,
+        type: $('lv-type').value,
+        start_date, end_date, business_days,
+        reason: $('lv-reason').value
+      });
+      if (error) return showToast(error.message);
+      showToast('Leave request submitted');
+      await loadWorkspaceData();
+      renderLeave();
+    }
+
+    async function handleReviewLeave(id, decision) {
+      const { error } = await db.from('leave_requests').update({ status: decision, reviewed_by: state.me.id }).eq('id', id);
+      if (error) return showToast(error.message);
+      showToast(`Leave request ${decision}`);
+      await loadWorkspaceData();
+      renderLeave();
+    }
+
+    function togglePayrollMask() {
+      state.maskPayroll = !state.maskPayroll;
+      renderPayroll();
+    }
+
+    function viewPayslip(id) {
+      const p = state.payslips.find((x) => x.id === id);
+      if (!p) return;
+      const prevMask = state.maskPayroll;
+      state.maskPayroll = false;
+      openModal(`
+        <div class="card-head">
+          <h2 class="card-title">Payslip · ${esc(p.pay_date)}</h2>
+          <button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button>
+        </div>
+        <p style="font-size:13px; color:var(--muted); margin-bottom:16px;">Period: ${esc(p.pay_period_start)} to ${esc(p.pay_period_end)}</p>
+        <table>
+          <tr><td>Gross Pay</td><td style="text-align:right;"><strong>${fmtMoney(p.gross_pay)}</strong></td></tr>
+          <tr><td>Federal Tax</td><td style="text-align:right;">-${fmtMoney(p.federal_tax)}</td></tr>
+          <tr><td>State Tax</td><td style="text-align:right;">-${fmtMoney(p.state_tax)}</td></tr>
+          <tr><td>401(k) Contribution</td><td style="text-align:right;">-${fmtMoney(p.deduction_401k)}</td></tr>
+          <tr><td>Health Insurance</td><td style="text-align:right;">-${fmtMoney(p.health_insurance)}</td></tr>
+          <tr><td><strong>Net Pay</strong></td><td style="text-align:right; font-size:16px;"><strong>${fmtMoney(p.net_pay)}</strong></td></tr>
+        </table>
+        <div class="row" style="margin-top:18px; justify-content:flex-end;">
+          <button class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
+        </div>
+      `);
+      state.maskPayroll = prevMask;
+    }
+
+    function openIssuePayslipModal() {
+      openModal(`
+        <div class="card-head">
+          <h2 class="card-title">Issue Payslip (HR)</h2>
+          <button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button>
+        </div>
+        <form onsubmit="handleIssuePayslip(event)">
+          <div class="field">
+            <label>Employee</label>
+            <select id="ps-emp" required>
+              ${state.directory.map((d) => `<option value="${d.id}">${esc(d.first_name)} ${esc(d.last_name)} (${esc(d.employee_code)})</option>`).join('')}
+            </select>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label>Period Start</label><input id="ps-start" class="input" type="date" required /></div>
+            <div class="field"><label>Period End</label><input id="ps-end" class="input" type="date" required /></div>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label>Pay Date</label><input id="ps-date" class="input" type="date" required /></div>
+            <div class="field"><label>Gross Pay ($)</label><input id="ps-gross" class="input" type="number" step="0.01" required /></div>
+          </div>
+          <button class="btn btn-primary" type="submit">Create Payslip</button>
+        </form>
+      `);
+    }
+
+    async function handleIssuePayslip(e) {
+      e.preventDefault();
+      const gross = Number($('ps-gross').value);
+      const fed = +(gross * 0.18).toFixed(2);
+      const st = +(gross * 0.04).toFixed(2);
+      const k401 = +(gross * 0.08).toFixed(2);
+      const health = 220;
+      const net = +(gross - fed - st - k401 - health).toFixed(2);
+      const { error } = await db.from('payslips').insert({
+        employee_id: $('ps-emp').value,
+        pay_period_start: $('ps-start').value,
+        pay_period_end: $('ps-end').value,
+        pay_date: $('ps-date').value,
+        gross_pay: gross, federal_tax: fed, state_tax: st,
+        deduction_401k: k401, health_insurance: health, net_pay: net
+      });
+      if (error) return showToast(error.message);
+      closeModal();
+      showToast('Payslip issued');
+      await loadWorkspaceData();
+      renderPayroll();
+    }
+
+    async function handleSaveProfile(e) {
+      e.preventDefault();
+      const { error } = await db.from('employees').update({
+        phone: $('pf-phone').value,
+        emergency_contact_name: $('pf-em-name').value,
+        emergency_contact_phone: $('pf-em-phone').value,
+        two_factor_enabled: $('pf-2fa').checked,
+        login_alerts_enabled: $('pf-alerts').checked,
+        updated_at: new Date().toISOString()
+      }).eq('id', state.me.id);
+      if (error) return showToast(error.message);
+      showToast('Profile saved');
+      await loadWorkspaceData();
+    }
+
+    async function handleSave401k() {
+      const val = Number($('k401-range').value);
+      const { error } = await db.from('employee_compensation').update({ contribution_401k_pct: val }).eq('employee_id', state.me.id);
+      if (error) return showToast(error.message);
+      showToast(`401(k) updated to ${val}%`);
+      await loadWorkspaceData();
+    }
+
+    async function handleUploadDoc(e) {
+      e.preventDefault();
+      const file = $('doc-file').files[0];
+      if (!file) return;
+      const path = `${state.me.id}/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const { error: upErr } = await db.storage.from('hr-documents').upload(path, file);
+      if (upErr) return showToast(upErr.message);
+      const { error: dbErr } = await db.from('employee_documents').insert({
+        employee_id: state.me.id, title: file.name, category: 'personal', file_path: path
+      });
+      if (dbErr) return showToast(dbErr.message);
+      showToast('Document uploaded');
+      await loadWorkspaceData();
+      renderProfile();
+    }
+
+    async function handleOpenDoc(filePath) {
+      const { data, error } = await db.storage.from('hr-documents').createSignedUrl(filePath, 120);
+      if (error) return showToast(error.message);
+      window.open(data.signedUrl, '_blank');
+    }
+
+    // =========================================================================
+    // ROUTER & AUTH BOOTSTRAP
+    // =========================================================================
+    const routes = {
+      overview:  { title: 'Overview', render: renderOverview },
+      attendance:{ title: 'Attendance', render: renderAttendance },
+      leave:     { title: 'Leave Management', render: renderLeave },
+      payroll:   { title: 'Payroll', render: renderPayroll },
+      directory: { title: 'Employee Directory', render: renderDirectory },
+      profile:   { title: 'Profile & Vault', render: renderProfile }
+    };
+
+    function renderCurrentRoute() {
+      if (!state.session || !state.me) {
+        $('app-shell').classList.add('hidden');
+        $('auth-view').classList.remove('hidden');
+        return;
+      }
+      $('auth-view').classList.add('hidden');
+      $('app-shell').classList.remove('hidden');
+      $('sidebar').classList.remove('open');
+
+      const hash = (location.hash.replace('#', '') || 'overview');
+      const routeKey = routes[hash] ? hash : 'overview';
+      $('topbar-title').textContent = routes[routeKey].title;
+      document.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.route === routeKey));
+      routes[routeKey].render();
+    }
+
+    $('signin-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!db) return;
+      $('auth-error').classList.add('hidden');
+      $('login-submit').disabled = true;
+      $('login-submit').textContent = 'Signing in...';
+      try {
+        const { data, error } = await db.auth.signInWithPassword({
+          email: $('login-email').value.trim(),
+          password: $('login-password').value
+        });
+        if (error) throw error;
+        state.session = data.session;
+        await loadWorkspaceData();
+        location.hash = '#overview';
+        renderCurrentRoute();
+      } catch (err) {
+        $('auth-error').textContent = err.message;
+        $('auth-error').classList.remove('hidden');
+      } finally {
+        $('login-submit').disabled = false;
+        $('login-submit').textContent = 'Sign in to workspace';
+      }
+    });
+
+    $('signout-btn').addEventListener('click', async () => {
+      await db.auth.signOut();
+      state.session = null;
+      state.me = null;
+      clearInterval(state.shiftTimerId);
+      location.hash = '#signin';
+      renderCurrentRoute();
+    });
+
+    window.addEventListener('hashchange', renderCurrentRoute);
+
+    (async function init() {
+      if (!isConfigured) {
+        $('auth-view').classList.remove('hidden');
+        $('config-warning').classList.remove('hidden');
+        $('login-email').disabled = true;
+        $('login-password').disabled = true;
+        $('login-submit').disabled = true;
+        return;
+      }
+      const { data } = await db.auth.getSession();
+      if (data?.session) {
+        state.session = data.session;
+        try {
+          await loadWorkspaceData();
+        } catch (err) {
+          $('auth-error').textContent = err.message;
+          $('auth-error').classList.remove('hidden');
+          state.session = null;
+        }
+      }
+      renderCurrentRoute();
+    })();
+  </script>
+</body>
+</html>
