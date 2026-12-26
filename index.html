@@ -129,9 +129,7 @@
     .badge-neutral { background: var(--stone); color: var(--muted); }
 
     /* Sign In Page */
-    .auth-screen {
-      min-height: 100vh; display: grid; grid-template-columns: 1.05fr 1fr; background: var(--bg);
-    }
+    .auth-screen { min-height: 100vh; display: grid; grid-template-columns: 1.05fr 1fr; background: var(--bg); }
     .auth-hero {
       background: var(--forest); color: #F8F6F1; padding: 56px;
       display: flex; flex-direction: column; justify-content: space-between;
@@ -145,12 +143,13 @@
     .alert-danger { background: var(--danger-bg); color: var(--danger); border: 1px solid #F5C2C2; }
     .alert-ok { background: var(--ok-bg); color: var(--ok); border: 1px solid #BCE0CC; }
 
-    /* Modal & Drawer */
+    /* Modal & Toast */
     .overlay {
       position: fixed; inset: 0; background: rgba(28,27,24,0.45); z-index: 50;
       display: grid; place-items: center; padding: 20px;
     }
-    .modal { background: var(--surface); border-radius: 14px; max-width: 560px; width: 100%; padding: 26px; max-height: 90vh; overflow-y: auto; }
+    .modal { background: var(--surface); border-radius: 14px; max-width: 600px; width: 100%; padding: 26px; max-height: 92vh; overflow-y: auto; }
+    .cred-box { background: var(--stone); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; font-family: monospace; font-size: 13px; line-height: 1.7; margin: 14px 0; }
     .toast {
       position: fixed; bottom: 24px; right: 24px; z-index: 60;
       background: var(--forest); color: #fff; padding: 12px 18px; border-radius: 10px;
@@ -240,6 +239,7 @@
           <h1 id="topbar-title" class="page-title">Overview</h1>
         </div>
         <div class="topbar-right">
+          <button id="topbar-add-emp" class="btn btn-primary btn-sm hidden" onclick="openAddEmployeeModal()">+ Add Employee</button>
           <span id="topbar-role" class="role-badge">Employee</span>
         </div>
       </header>
@@ -247,7 +247,7 @@
     </div>
   </div>
 
-  <!-- MODAL CONTAINER -->
+  <!-- MODAL & TOAST -->
   <div id="modal-overlay" class="overlay hidden">
     <div id="modal-box" class="modal"></div>
   </div>
@@ -255,7 +255,7 @@
 
   <script>
     // =========================================================================
-    // STEP 4 CONFIG: PASTE YOUR REAL SUPABASE PROJECT URL & PUBLISHABLE KEY HERE
+    // PASTE YOUR REAL SUPABASE PROJECT URL & PUBLISHABLE / ANON KEY HERE
     // =========================================================================
     const SUPABASE_CONFIG = window.__AURELIA_CONFIG__ || {
       url: 'https://nyaweuaanqzvlvbnxfzs.supabase.co',
@@ -276,6 +276,7 @@
       session: null,
       me: null,
       compensation: null,
+      departments: [],
       attendance: [],
       leaveBalances: [],
       leaveRequests: [],
@@ -298,7 +299,7 @@
       el.textContent = msg;
       el.classList.remove('hidden');
       clearTimeout(showToast._t);
-      showToast._t = setTimeout(() => el.classList.add('hidden'), 3200);
+      showToast._t = setTimeout(() => el.classList.add('hidden'), 3400);
     }
 
     function openModal(html) {
@@ -332,12 +333,13 @@
         .single();
 
       if (meErr || !me) {
-        throw new Error(`Signed in as ${state.session.user.email}, but no row in "employees" matches auth_user_id = ${uid}. Run 02_seed_users.sql first.`);
+        throw new Error(`Signed in as ${state.session.user.email}, but no row in "employees" matches auth_user_id = ${uid}.`);
       }
       state.me = me;
 
-      const [comp, att, bal, reqs, pay, dir, docs, ann] = await Promise.all([
+      const [comp, depts, att, bal, reqs, pay, dir, docs, ann] = await Promise.all([
         db.from('employee_compensation').select('*').eq('employee_id', me.id).maybeSingle(),
+        db.from('departments').select('*').order('name'),
         db.from('attendance_logs').select('*, employee:employees!employee_id(first_name, last_name, employee_code)').order('work_date', { ascending: false }).limit(60),
         db.from('leave_balances').select('*').eq('employee_id', me.id).order('type'),
         db.from('leave_requests').select('*, employee:employees!employee_id(first_name, last_name, job_title, employee_code)').order('created_at', { ascending: false }),
@@ -348,6 +350,7 @@
       ]);
 
       state.compensation = comp.data || null;
+      state.departments = depts.data || [];
       state.attendance = att.data || [];
       state.leaveBalances = bal.data || [];
       state.leaveRequests = reqs.data || [];
@@ -356,11 +359,12 @@
       state.documents = docs.data || [];
       state.announcements = ann.data || [];
 
-      // Update sidebar & badges
+      // Update chrome & HR-only controls
       $('sb-avatar').textContent = initials(me.first_name, me.last_name);
       $('sb-name').textContent = `${me.first_name} ${me.last_name}`;
       $('sb-role').textContent = fmtRole(me.role);
       $('topbar-role').textContent = fmtRole(me.role);
+      $('topbar-add-emp').classList.toggle('hidden', me.role !== 'hr_admin');
 
       const pendingApprovals = state.leaveRequests.filter((r) => r.status === 'pending' && r.employee_id !== me.id).length;
       const badge = $('nav-leave-badge');
@@ -378,7 +382,7 @@
     }
 
     // =========================================================================
-    // PAGE RENDERERS (6 AUTHENTICATED PAGES + SIGN IN = 7 PAGES)
+    // PAGE RENDERERS (ALL 7 PAGES)
     // =========================================================================
     function renderOverview() {
       const shift = getTodayShift();
@@ -435,7 +439,7 @@
                 <h2 class="card-title">Quick Team Snapshot</h2>
                 <a href="#directory" style="font-size:13px; color:var(--forest);">Open Directory →</a>
               </div>
-              <p style="font-size:13.5px; color:var(--muted); margin-bottom:14px;">Active workspace members visible in your organization.</p>
+              <p style="font-size:13.5px; color:var(--muted); margin-bottom:14px;">${state.directory.length} active member(s) in your organization.</p>
               <div class="stack" style="gap:10px;">
                 ${state.directory.slice(0, 4).map((d) => `
                   <div class="row" style="justify-content:space-between;">
@@ -452,7 +456,6 @@
         </div>
       `;
 
-      // Start live shift timer if clocked in
       clearInterval(state.shiftTimerId);
       if (shift && !shift.clock_out) {
         const updateTimer = () => {
@@ -476,7 +479,7 @@
           <div class="card row" style="justify-content:space-between;">
             <div>
               <h2 class="card-title">Daily Attendance</h2>
-              <p style="font-size:13px; color:var(--muted);">Duplicate check-ins are prevented by PostgreSQL. Clock-ins after 09:15 IST are auto-flagged Late.</p>
+              <p style="font-size:13px; color:var(--muted);">Duplicate check-ins are blocked by PostgreSQL. Clock-ins after 09:15 IST are auto-flagged Late.</p>
             </div>
             <div class="row">
               ${!shift ? `
@@ -627,6 +630,7 @@
 
     function renderDirectory() {
       const depts = [...new Set(state.directory.map((d) => d.department_name).filter(Boolean))];
+      const isHR = state.me.role === 'hr_admin';
       $('page-root').innerHTML = `
         <div class="stack">
           <div class="card row">
@@ -635,6 +639,7 @@
               <option value="">All Departments</option>
               ${depts.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join('')}
             </select>
+            ${isHR ? `<button class="btn btn-primary" style="margin-left:auto;" onclick="openAddEmployeeModal()">+ Add Employee</button>` : ''}
           </div>
           <div id="dir-grid" class="grid-3"></div>
         </div>
@@ -647,7 +652,7 @@
       const dept = $('dir-dept')?.value || '';
       const filtered = state.directory.filter((d) =>
         (!dept || d.department_name === dept) &&
-        (`${d.first_name} ${d.last_name} ${d.job_title} ${d.work_email}`.toLowerCase().includes(q))
+        (`${d.first_name} ${d.last_name} ${d.job_title} ${d.work_email} ${d.employee_code}`.toLowerCase().includes(q))
       );
       $('dir-grid').innerHTML = filtered.length ? filtered.map((d) => `
         <div class="card">
@@ -657,11 +662,18 @@
           </div>
           <h3 style="font-size:21px;">${esc(d.first_name)} ${esc(d.last_name)}</h3>
           <div style="font-size:13px; color:var(--muted); margin-bottom:10px;">${esc(d.job_title)} · ${esc(d.department_name || 'General')}</div>
-          <div style="font-size:12.5px; color:var(--muted);">📍 ${esc(d.location || 'Remote')}</div>
+          <div style="font-size:12.5px; color:var(--muted);">Code: ${esc(d.employee_code)} · ${esc(d.location || 'Remote')}</div>
           <div style="font-size:12.5px; color:var(--muted); margin-bottom:14px;">Manager: ${esc(d.manager_name || '—')}</div>
-          <button class="btn btn-secondary btn-sm" onclick="navigator.clipboard.writeText('${esc(d.work_email)}'); showToast('Copied ${esc(d.work_email)}');">Copy Email</button>
+          <button class="btn btn-secondary btn-sm" onclick="copyEmpEmail('${d.id}')">Copy Email</button>
         </div>
       `).join('') : '<div class="card">No matching employees found.</div>';
+    }
+
+    function copyEmpEmail(empId) {
+      const emp = state.directory.find((d) => d.id === empId);
+      if (!emp) return;
+      navigator.clipboard.writeText(emp.work_email);
+      showToast(`Copied ${emp.work_email}`);
     }
 
     function renderProfile() {
@@ -709,7 +721,7 @@
                 ${state.documents.length ? state.documents.map((doc) => `
                   <div class="row" style="justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--stone);">
                     <span style="font-size:13.5px; font-weight:500;">${esc(doc.title)}</span>
-                    <button class="btn btn-secondary btn-sm" onclick="handleOpenDoc('${esc(doc.file_path)}')">Open</button>
+                    <button class="btn btn-secondary btn-sm" onclick="handleOpenDoc('${doc.id}')">Open</button>
                   </div>
                 `).join('') : '<p style="font-size:13px; color:var(--muted);">No files uploaded yet.</p>'}
               </div>
@@ -720,7 +732,189 @@
     }
 
     // =========================================================================
-    // ACTIONS (DATABASE WRITES)
+    // HR ADD NEW EMPLOYEE FEATURE (CALLS create-employee EDGE FUNCTION)
+    // =========================================================================
+    function nextEmployeeCode() {
+      const nums = state.directory
+        .map((d) => parseInt(String(d.employee_code || '').replace(/\D/g, ''), 10))
+        .filter((n) => !isNaN(n));
+      return `AUR-${nums.length ? Math.max(...nums) + 1 : 1001}`;
+    }
+
+    function generateTempPassword() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#$';
+      let out = '';
+      for (let i = 0; i < 12; i++) out += chars[Math.floor(Math.random() * chars.length)];
+      const input = $('ne-pass');
+      if (input) input.value = out;
+    }
+
+    function toggleOnboardingMode() {
+      const isPass = $('ne-mode').value === 'password';
+      $('ne-pass-wrap').classList.toggle('hidden', !isPass);
+      $('ne-pass').required = isPass;
+    }
+
+    function openAddEmployeeModal() {
+      if (state.me?.role !== 'hr_admin') return;
+      openModal(`
+        <div class="card-head">
+          <h2 class="card-title">Add New Employee</h2>
+          <button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button>
+        </div>
+        <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">
+          Provisions login credentials, directory profile, compensation record, and annual leave balances automatically.
+        </p>
+        <div id="add-emp-error" class="alert alert-danger hidden"></div>
+        <form onsubmit="handleCreateEmployee(event)">
+          <div class="grid-2">
+            <div class="field"><label>First Name</label><input id="ne-first" class="input" required /></div>
+            <div class="field"><label>Last Name</label><input id="ne-last" class="input" required /></div>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label>Work Email</label><input id="ne-email" class="input" type="email" placeholder="name@aurelia.io" required /></div>
+            <div class="field"><label>Employee Code</label><input id="ne-code" class="input" value="${esc(nextEmployeeCode())}" required /></div>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label>Job Title</label><input id="ne-title" class="input" placeholder="Product Engineer" required /></div>
+            <div class="field"><label>Phone</label><input id="ne-phone" class="input" placeholder="+91 98250 00000" /></div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label>Department</label>
+              <select id="ne-dept">
+                <option value="">— Select Department —</option>
+                ${state.departments.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>Direct Manager</label>
+              <select id="ne-mgr">
+                <option value="">— None —</option>
+                ${state.directory.map((d) => `<option value="${d.id}">${esc(d.first_name)} ${esc(d.last_name)} (${fmtRole(d.role)})</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label>Access Role</label>
+              <select id="ne-role">
+                <option value="employee">Employee</option>
+                <option value="manager">Manager</option>
+                <option value="hr_admin">HR Admin</option>
+              </select>
+            </div>
+            <div class="field"><label>Location</label><input id="ne-loc" class="input" value="Ahmedabad, IN" /></div>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label>Annual Salary ($)</label><input id="ne-salary" class="input" type="number" min="0" step="100" value="95000" required /></div>
+            <div class="field">
+              <label>Account Setup</label>
+              <select id="ne-mode" onchange="toggleOnboardingMode()">
+                <option value="password">Set Temporary Password</option>
+                <option value="invite">Send Email Invite</option>
+              </select>
+            </div>
+          </div>
+          <div id="ne-pass-wrap" class="field">
+            <label>Temporary Password (min 8 chars)</label>
+            <div class="row">
+              <input id="ne-pass" class="input" style="flex:1;" type="text" minlength="8" required />
+              <button type="button" class="btn btn-secondary btn-sm" onclick="generateTempPassword()">Generate</button>
+            </div>
+          </div>
+          <div class="row" style="justify-content:flex-end; margin-top:16px;">
+            <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+            <button id="ne-submit" type="submit" class="btn btn-primary">Create Employee</button>
+          </div>
+        </form>
+      `);
+      generateTempPassword();
+    }
+
+    async function handleCreateEmployee(e) {
+      e.preventDefault();
+      const errBox = $('add-emp-error');
+      const submitBtn = $('ne-submit');
+      errBox.classList.add('hidden');
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Creating...';
+
+      try {
+        const { data: sessionData } = await db.auth.getSession();
+        const accessToken = sessionData?.session?.access_token;
+        if (!accessToken) throw new Error('Your session expired. Please sign in again.');
+
+        const payload = {
+          first_name: $('ne-first').value.trim(),
+          last_name: $('ne-last').value.trim(),
+          work_email: $('ne-email').value.trim().toLowerCase(),
+          employee_code: $('ne-code').value.trim().toUpperCase(),
+          job_title: $('ne-title').value.trim(),
+          phone: $('ne-phone').value.trim(),
+          department_id: $('ne-dept').value || null,
+          manager_id: $('ne-mgr').value || null,
+          role: $('ne-role').value,
+          location: $('ne-loc').value.trim(),
+          annual_salary: Number($('ne-salary').value),
+          onboarding_mode: $('ne-mode').value,
+          temp_password: $('ne-pass').value
+        };
+
+        const { data, error } = await db.functions.invoke('create-employee', {
+          body: payload,
+          headers: { Authorization: `Bearer ${accessToken}` }
+        });
+
+        if (error) {
+          let msg = error.message;
+          try {
+            const errBody = await error.context?.json();
+            if (errBody?.error) msg = errBody.error;
+          } catch {}
+          throw new Error(msg);
+        }
+
+        await loadWorkspaceData();
+        renderCurrentRoute();
+
+        if (payload.onboarding_mode === 'password') {
+          const shareText = `Welcome to Aurelia HRM!\nLogin URL: ${location.origin}\nEmail: ${payload.work_email}\nTemporary Password: ${payload.temp_password}`;
+          window._lastCredText = shareText;
+          openModal(`
+            <div class="card-head">
+              <h2 class="card-title">Employee Account Created</h2>
+              <button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button>
+            </div>
+            <div class="alert alert-ok">${esc(data?.message || 'Account is active and ready to sign in.')}</div>
+            <p style="font-size:13px; color:var(--muted);">Share these credentials securely with ${esc(payload.first_name)}:</p>
+            <div class="cred-box">
+              <div><strong>Email:</strong> ${esc(payload.work_email)}</div>
+              <div><strong>Password:</strong> ${esc(payload.temp_password)}</div>
+              <div><strong>Code:</strong> ${esc(payload.employee_code)}</div>
+            </div>
+            <div class="row" style="justify-content:flex-end;">
+              <button class="btn btn-primary" onclick="navigator.clipboard.writeText(window._lastCredText); showToast('Credentials copied');">Copy Credentials</button>
+              <button class="btn btn-secondary" onclick="closeModal()">Done</button>
+            </div>
+          `);
+        } else {
+          closeModal();
+          showToast(data?.message || 'Invitation sent');
+        }
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Create Employee';
+        }
+      }
+    }
+
+    // =========================================================================
+    // OTHER DATABASE ACTIONS
     // =========================================================================
     async function handleClockIn(mode) {
       const { error } = await db.from('attendance_logs').insert({ employee_id: state.me.id, mode });
@@ -901,8 +1095,10 @@
       renderProfile();
     }
 
-    async function handleOpenDoc(filePath) {
-      const { data, error } = await db.storage.from('hr-documents').createSignedUrl(filePath, 120);
+    async function handleOpenDoc(docId) {
+      const doc = state.documents.find((d) => d.id === docId);
+      if (!doc) return;
+      const { data, error } = await db.storage.from('hr-documents').createSignedUrl(doc.file_path, 120);
       if (error) return showToast(error.message);
       window.open(data.signedUrl, '_blank');
     }
