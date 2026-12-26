@@ -15,6 +15,7 @@ The new modules in `03_hrm_expansion.sql` are not available until that migration
 ## Current modules
 
 - Employee directory, role-aware profiles, and employment history
+- HR can remove a user’s Aurelia access from the directory while retaining their employee record and HR history; the Supabase Auth account must be disabled separately
 - Attendance, shift assignments, company holidays, leave, and payroll with PF/PT/TDS fields
 - Employee HR tickets, expense claims and receipt uploads, and benefits enrollment
 - Shared and employee-scoped document library, typed-name policy acknowledgments, and expiry tracking
@@ -22,5 +23,6 @@ The new modules in `03_hrm_expansion.sql` are not available until that migration
 - Goals, learning progress, peer recognition, and pulse surveys
 - Workforce insights and HR-only workflow audit events
 - Supabase Auth TOTP MFA, required by the app at sign-in after a factor is verified
+- Read-only demo mode with fictional sample data for exploring the workspace without signing in to a Supabase account
 
 Recruiting emails, email/chat notifications, AI policy assistance, biometric or geofenced attendance, and SSO need external integrations. Interview schedules are stored in Aurelia but do not send calendar invitations. Offboarding unlinks the employee and removes Aurelia data access after HR finalizes the checklist; the Supabase Auth user still needs to be banned or deleted in the identity provider for full account deprovisioning.

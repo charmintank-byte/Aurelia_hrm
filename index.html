@@ -138,6 +138,8 @@
     .auth-hero p { color: rgba(248,246,241,0.75); max-width: 420px; margin-top: 16px; }
     .auth-panel { display: grid; place-items: center; padding: 32px; }
     .auth-box { width: 100%; max-width: 410px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 34px; }
+    .demo-note { margin-top: 14px; padding: 12px 14px; border-radius: 9px; background: #f3f5ef; border: 1px solid var(--border); color: var(--muted); font-size: 12.5px; }
+    .demo-pill { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 99px; background: #fff4d8; border: 1px solid #ead8a8; color: #71520d; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
     .alert { padding: 12px 14px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; }
     .alert-warn { background: var(--warn-bg); color: var(--warn); border: 1px solid #F0D9A8; }
     .alert-danger { background: var(--danger-bg); color: var(--danger); border: 1px solid #F5C2C2; }
@@ -280,7 +282,7 @@
         <h2 style="font-size:32px; margin-bottom:6px;">Sign in</h2>
         <p style="font-size:13.5px; color:var(--muted); margin-bottom:22px;">Use your work email and password to access Aurelia.</p>
         <div id="config-warning" class="alert alert-warn hidden">
-          Workspace connection is not configured yet. Open <strong>index.html</strong> and replace <code>SUPABASE_CONFIG.url</code> and <code>publishableKey</code> with your Supabase project credentials.
+          Workspace connection is unavailable. Check the Supabase project credentials and client script before signing in to a live workspace. Demo mode is still available.
         </div>
         <div id="auth-error" class="alert alert-danger hidden"></div>
         <form id="signin-form">
@@ -296,6 +298,9 @@
             Sign in to workspace
           </button>
         </form>
+        <div style="display:flex;align-items:center;gap:12px;margin:18px 0;color:var(--muted);font-size:11px;"><span style="height:1px;background:var(--border);flex:1;"></span>OR TAKE A LOOK<span style="height:1px;background:var(--border);flex:1;"></span></div>
+        <button id="demo-start-btn" class="btn btn-secondary" style="width:100%;justify-content:center;" type="button" onclick="enterDemoMode()">Explore the demo</button>
+        <p class="demo-note">Browse a sample HR workspace with fictional employee records. Demo changes are disabled and nothing is saved.</p>
       </div>
     </div>
   </div>
@@ -341,6 +346,7 @@
           <h1 id="topbar-title" class="page-title">Overview</h1>
         </div>
         <div class="topbar-right">
+          <span id="demo-mode-label" class="demo-pill hidden">Demo · read only</span>
           <button id="topbar-add-emp" class="btn btn-primary btn-sm hidden" onclick="openAddEmployeeModal()">+ Add Employee</button>
           <span id="topbar-role" class="role-badge">Employee</span>
         </div>
@@ -369,7 +375,7 @@
       !SUPABASE_CONFIG.url.includes('YOUR_PROJECT_ID') &&
       !SUPABASE_CONFIG.publishableKey.includes('YOUR_SUPABASE_');
 
-    const db = isConfigured
+    const db = isConfigured && window.supabase?.createClient
       ? window.supabase.createClient(SUPABASE_CONFIG.url, SUPABASE_CONFIG.publishableKey)
       : null;
 
@@ -415,8 +421,122 @@
       mfaFactors: [],
       mfaPending: null,
       maskPayroll: true,
-      shiftTimerId: null
+      shiftTimerId: null,
+      demoMode: false
     };
+
+    function demoDateAgo(days) {
+      const date = new Date(`${todayIST()}T00:00:00Z`);
+      date.setUTCDate(date.getUTCDate() - days);
+      return date.toISOString().slice(0, 10);
+    }
+
+    function loadDemoWorkspaceData() {
+      const now = new Date().toISOString();
+      const today = todayIST();
+      const people = [
+        { id: 'demo-hr', employee_code: 'AUR-1001', first_name: 'Maya', last_name: 'Shah', work_email: 'maya.shah@example.test', phone: '+91 98250 00001', job_title: 'People Operations Lead', department_id: 'dept-people', department_name: 'People & Culture', role: 'hr_admin', status: 'active', hire_date: '2021-04-12', location: 'Ahmedabad, IN', manager_name: '—', manager_id: null },
+        { id: 'demo-mgr', employee_code: 'AUR-1002', first_name: 'Arjun', last_name: 'Mehta', work_email: 'arjun.mehta@example.test', phone: '+91 98250 00002', job_title: 'Engineering Manager', department_id: 'dept-engineering', department_name: 'Engineering', role: 'manager', status: 'active', hire_date: '2020-08-03', location: 'Ahmedabad, IN', manager_name: 'Maya Shah', manager_id: 'demo-hr' },
+        { id: 'demo-emp1', employee_code: 'AUR-1003', first_name: 'Leena', last_name: 'Patel', work_email: 'leena.patel@example.test', phone: '+91 98250 00003', job_title: 'Product Designer', department_id: 'dept-product', department_name: 'Product', role: 'employee', status: 'active', hire_date: '2022-11-14', location: 'Remote', manager_name: 'Maya Shah', manager_id: 'demo-hr' },
+        { id: 'demo-emp2', employee_code: 'AUR-1004', first_name: 'Kabir', last_name: 'Rao', work_email: 'kabir.rao@example.test', phone: '+91 98250 00004', job_title: 'Software Engineer', department_id: 'dept-engineering', department_name: 'Engineering', role: 'employee', status: 'on_leave', hire_date: '2023-02-20', location: 'Bengaluru, IN', manager_name: 'Arjun Mehta', manager_id: 'demo-mgr' },
+        { id: 'demo-emp3', employee_code: 'AUR-1005', first_name: 'Nisha', last_name: 'Kapoor', work_email: 'nisha.kapoor@example.test', phone: '+91 98250 00005', job_title: 'Finance Analyst', department_id: 'dept-finance', department_name: 'Finance', role: 'employee', status: 'active', hire_date: '2024-09-09', location: 'Ahmedabad, IN', manager_name: 'Maya Shah', manager_id: 'demo-hr' },
+        { id: 'demo-emp4', employee_code: 'AUR-1006', first_name: 'Dev', last_name: 'Iyer', work_email: 'dev.iyer@example.test', phone: '+91 98250 00006', job_title: 'Customer Success Partner', department_id: 'dept-customer', department_name: 'Customer Success', role: 'employee', status: 'active', hire_date: '2025-07-07', location: 'Pune, IN', manager_name: 'Maya Shah', manager_id: 'demo-hr' }
+      ];
+      state.me = { ...people[0], auth_user_id: 'demo-auth', department: { name: people[0].department_name }, emergency_contact_name: 'Rohan Shah', emergency_contact_phone: '+91 98250 10001', login_alerts_enabled: true, two_factor_enabled: true };
+      state.session = { demo: true, user: { id: 'demo-auth', email: people[0].work_email } };
+      state.departments = [
+        { id: 'dept-people', name: 'People & Culture', cost_center: 'PC-01' },
+        { id: 'dept-engineering', name: 'Engineering', cost_center: 'ENG-01' },
+        { id: 'dept-product', name: 'Product', cost_center: 'PROD-01' },
+        { id: 'dept-finance', name: 'Finance', cost_center: 'FIN-01' },
+        { id: 'dept-customer', name: 'Customer Success', cost_center: 'CS-01' }
+      ];
+      state.directory = people.map((person) => ({ ...person }));
+      state.employeeSummary = people.map((person) => ({ id: person.id, first_name: person.first_name, last_name: person.last_name, status: person.status, hire_date: person.hire_date, termination_date: null }));
+      state.compensation = { employee_id: 'demo-hr', annual_salary: 1850000, bank_name: 'Example Bank', bank_account_last4: '4821', voluntary_pf_pct: 8, contribution_401k_pct: 6 };
+      state.compensationRows = people.map((person, index) => ({ employee_id: person.id, annual_salary: 900000 + index * 175000 }));
+      state.attendance = [
+        { id: 'att-1', employee_id: 'demo-hr', work_date: today, clock_in: `${today}T03:30:00.000Z`, clock_out: null, mode: 'office', status: 'present' },
+        { id: 'att-2', employee_id: 'demo-mgr', work_date: today, clock_in: `${today}T03:48:00.000Z`, clock_out: `${today}T12:20:00.000Z`, mode: 'remote', status: 'late' },
+        { id: 'att-3', employee_id: 'demo-emp1', work_date: demoDateAgo(1), clock_in: `${demoDateAgo(1)}T03:20:00.000Z`, clock_out: `${demoDateAgo(1)}T12:10:00.000Z`, mode: 'office', status: 'present' },
+        { id: 'att-4', employee_id: 'demo-emp3', work_date: demoDateAgo(2), clock_in: `${demoDateAgo(2)}T03:40:00.000Z`, clock_out: `${demoDateAgo(2)}T12:30:00.000Z`, mode: 'remote', status: 'present' },
+        { id: 'att-5', employee_id: 'demo-emp4', work_date: demoDateAgo(3), clock_in: `${demoDateAgo(3)}T04:05:00.000Z`, clock_out: `${demoDateAgo(3)}T12:00:00.000Z`, mode: 'office', status: 'half_day' }
+      ];
+      state.leaveBalances = [
+        { id: 'bal-1', employee_id: 'demo-hr', year: Number(today.slice(0, 4)), type: 'annual', total_days: 24, used_days: 8 },
+        { id: 'bal-2', employee_id: 'demo-hr', year: Number(today.slice(0, 4)), type: 'sick', total_days: 10, used_days: 2 },
+        { id: 'bal-3', employee_id: 'demo-hr', year: Number(today.slice(0, 4)), type: 'personal', total_days: 5, used_days: 1 }
+      ];
+      state.leaveRequests = [
+        { id: 'leave-1', employee_id: 'demo-emp1', type: 'annual', start_date: demoDateAgo(-8), end_date: demoDateAgo(-10), business_days: 3, status: 'pending', created_at: now },
+        { id: 'leave-2', employee_id: 'demo-mgr', type: 'personal', start_date: demoDateAgo(7), end_date: demoDateAgo(7), business_days: 1, status: 'approved', created_at: new Date(Date.now() - 86400000 * 4).toISOString() }
+      ];
+      state.payslips = [{ id: 'pay-1', employee_id: 'demo-hr', pay_date: demoDateAgo(5), pay_period_start: demoDateAgo(35), pay_period_end: demoDateAgo(6), gross_pay: 154166.67, net_pay: 129420.5, federal_tax: 0, state_tax: 0, deduction_401k: 0, health_insurance: 0, pf_deduction: 12333.33, pt_deduction: 200, tds_deduction: 12112.84, other_deductions: 100, bonus: 0 }];
+      state.documents = [{ id: 'doc-1', title: 'People Operations Handbook.pdf', expires_on: null }];
+      state.announcements = [
+        { id: 'ann-1', title: 'Welcome to the new quarter', body: 'Our quarterly planning week begins Monday. Team leads will share their session schedules shortly.', pinned: true, created_at: now },
+        { id: 'ann-2', title: 'Wellbeing afternoons', body: 'A reminder that teams can use one Friday afternoon each month for learning or wellbeing.', pinned: false, created_at: new Date(Date.now() - 86400000 * 3).toISOString() }
+      ];
+      state.employmentHistory = people.map((person) => ({ id: `hist-${person.id}`, employee_id: person.id, job_title: person.job_title, department_id: person.department_id, manager_id: person.manager_id, location: person.location, effective_from: person.hire_date, effective_to: null, change_note: 'Joined Aurelia' }));
+      state.tickets = [{ id: 'ticket-1', employee_id: 'demo-emp3', subject: 'Clarify tax document', category: 'payroll', priority: 'normal', status: 'in_progress', created_at: new Date(Date.now() - 86400000 * 2).toISOString(), hr_response: 'We are checking this with payroll and will follow up shortly.' }];
+      state.expenses = [
+        { id: 'expense-1', employee_id: 'demo-hr', category: 'travel', merchant: 'City Cab', spend_date: demoDateAgo(2), amount: 1480, currency: 'INR', status: 'approved', description: 'Travel to the quarterly planning session', receipt_path: null },
+        { id: 'expense-2', employee_id: 'demo-emp1', category: 'training', merchant: 'Design Systems Forum', spend_date: demoDateAgo(1), amount: 3200, currency: 'INR', status: 'pending', description: 'Workshop registration for the product design team', receipt_path: null }
+      ];
+      state.holidays = [{ id: 'holiday-1', holiday_date: demoDateAgo(-12), name: 'Company Recharge Day', location: 'All locations', notes: '' }];
+      state.shifts = [{ id: 'shift-1', employee_id: 'demo-emp3', shift_date: demoDateAgo(-1), starts_at: '09:30:00', ends_at: '17:30:00', mode: 'office', notes: 'Finance planning block' }];
+      state.companyDocuments = [{ id: 'company-doc-1', title: 'Information Security Essentials', category: 'policy', description: 'Core guidance for handling company information.', employee_id: null, requires_acknowledgment: true, expires_on: null, file_path: 'demo/sample.pdf' }];
+      state.documentAcknowledgments = [{ id: 'ack-1', document_id: 'company-doc-1', employee_id: 'demo-hr', acknowledged_name: 'Maya Shah', accepted: true, signed_at: now }];
+      state.benefitPlans = [{ id: 'benefit-1', name: 'Aurelia Health Cover', category: 'health', employee_cost: 750, employer_cost: 4200, description: 'Core health cover for employees and eligible dependents.', active: true, enrollment_opens: null, enrollment_closes: null }];
+      state.benefitEnrollments = [{ id: 'enroll-1', employee_id: 'demo-hr', plan_id: 'benefit-1', status: 'enrolled' }];
+      state.jobOpenings = [{ id: 'opening-1', title: 'People Experience Partner', department_id: 'dept-people', hiring_manager_id: 'demo-hr', location: 'Ahmedabad, IN', employment_type: 'full_time', description: 'Help build clear, thoughtful employee experiences across the Aurelia team.', status: 'open', created_at: now }];
+      state.candidates = [
+        { id: 'candidate-1', opening_id: 'opening-1', full_name: 'Riya Desai', email: 'riya.desai@example.test', phone: '+91 90000 01001', source: 'referral', applied_at: demoDateAgo(12), stage_changed_at: new Date(Date.now() - 86400000 * 3).toISOString(), stage: 'interview', resume_path: null },
+        { id: 'candidate-2', opening_id: 'opening-1', full_name: 'Aman Joshi', email: 'aman.joshi@example.test', phone: '+91 90000 01002', source: 'direct', applied_at: demoDateAgo(20), stage_changed_at: new Date(Date.now() - 86400000 * 1).toISOString(), stage: 'hired', resume_path: null }
+      ];
+      state.candidateInterviews = [{ id: 'interview-1', candidate_id: 'candidate-1', interviewer_id: 'demo-hr', scheduled_at: new Date(Date.now() + 86400000 * 2).toISOString(), duration_minutes: 45, interview_type: 'panel', status: 'scheduled', notes: 'People team conversation' }];
+      state.onboardingTasks = [
+        { id: 'onboard-1', employee_id: 'demo-emp4', title: 'Meet your onboarding buddy', owner_role: 'employee', status: 'pending', due_date: demoDateAgo(-4), description: 'Schedule a short introduction and ask anything about getting started.' },
+        { id: 'onboard-2', employee_id: 'demo-emp4', title: 'Review team handbook', owner_role: 'employee', status: 'completed', due_date: demoDateAgo(-2), description: 'Read the handbook and note any questions.' }
+      ];
+      state.offboardingCases = [{ id: 'offboard-1', employee_id: 'demo-emp2', last_working_day: demoDateAgo(-20), reason: 'Role transition', equipment_returned: false, knowledge_transfer_done: false, final_settlement_status: 'pending', access_revoked_at: null, notes: 'Sample exit handoff for preview.' }];
+      state.goals = [{ id: 'goal-1', employee_id: 'demo-emp1', title: 'Improve design handoff clarity', description: 'Create a shared checklist and review it with Engineering.', due_date: demoDateAgo(-30), status: 'active', progress_percent: 65, manager_feedback: 'Strong progress; keep the examples concise.' }];
+      state.courses = [{ id: 'course-1', title: 'Information Security Essentials', category: 'compliance', duration_hours: 1, due_date: demoDateAgo(-14), description: 'Safe handling of workplace information.', mandatory: true, active: true }];
+      state.learningProgress = [{ id: 'progress-1', employee_id: 'demo-hr', course_id: 'course-1', progress_percent: 50, status: 'in_progress' }];
+      state.recognitions = [{ id: 'recognition-1', from_employee_id: 'demo-mgr', to_employee_id: 'demo-emp1', badge: 'Great collaboration', message: 'Thanks for making the design review clear and easy to act on.', created_at: now }];
+      state.surveys = [{ id: 'survey-1', title: 'Quarterly team pulse', question: 'How supported do you feel in your day-to-day work?', closes_at: null, active: true, created_at: now }];
+      state.surveyResponses = [{ id: 'response-1', survey_id: 'survey-1', employee_id: 'demo-hr', rating: 4, comment: 'The team is supportive.' }];
+      state.auditEvents = [
+        { id: 'audit-1', actor_id: 'demo-hr', employee_id: 'demo-emp1', entity_type: 'performance_goal', entity_id: 'goal-1', action: 'UPDATE', created_at: now, details: { old_progress: 40, new_progress: 65 } },
+        { id: 'audit-2', actor_id: 'demo-hr', employee_id: 'demo-emp4', entity_type: 'onboarding_task', entity_id: 'onboard-2', action: 'UPDATE', created_at: new Date(Date.now() - 86400000 * 2).toISOString(), details: { old_status: 'pending', new_status: 'completed' } }
+      ];
+      state.successionPlans = [{ id: 'succession-1', role_title: 'Engineering Manager', incumbent_id: 'demo-mgr', successor_id: 'demo-emp1', readiness: 'one_to_two_years', review_date: demoDateAgo(-90), development_actions: 'Coach a cross-functional delivery.' }];
+      state.expansionReady = true;
+      state.expansionError = null;
+      state.mfaFactors = [];
+      $('sb-avatar').textContent = initials(state.me.first_name, state.me.last_name);
+      $('sb-name').textContent = `${state.me.first_name} ${state.me.last_name}`;
+      $('sb-role').textContent = fmtRole(state.me.role);
+      $('topbar-role').textContent = fmtRole(state.me.role);
+      $('topbar-add-emp').classList.toggle('hidden', state.me.role !== 'hr_admin');
+      $('nav-audit').classList.toggle('hidden', state.me.role !== 'hr_admin');
+    }
+
+    function enterDemoMode() {
+      state.demoMode = true;
+      loadDemoWorkspaceData();
+      location.hash = '#overview';
+      renderCurrentRoute();
+    }
+
+    function exitDemoMode() {
+      state.demoMode = false;
+      state.session = null;
+      state.me = null;
+      clearInterval(state.shiftTimerId);
+      location.hash = '#signin';
+      renderCurrentRoute();
+    }
 
     const $ = (id) => document.getElementById(id);
     const esc = (str) => String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
@@ -440,6 +560,10 @@
     }
 
     function openModal(html) {
+      if (state.demoMode && /<form\b/i.test(html)) {
+        showToast('Demo mode is read only');
+        return;
+      }
       $('modal-box').innerHTML = html;
       $('modal-overlay').classList.remove('hidden');
     }
@@ -874,6 +998,7 @@
           <td><span class="badge ${a.status === 'present' ? 'badge-ok' : a.status === 'late' || a.status === 'half_day' ? 'badge-warn' : 'badge-danger'}">${esc(a.status.replace('_', ' '))}</span></td>
         </tr>
       `).join('') : '<tr><td colspan="6"><div class="empty-state"><strong>No matching attendance</strong>Try a different month, employee, or status.</div></td></tr>';
+      applyDemoModeChrome();
     }
 
     function renderLeave() {
@@ -948,6 +1073,7 @@
           ${canReview ? `<td>${r.status === 'pending' && r.employee_id !== state.me.id ? `<div class="row" style="gap:6px;"><button class="btn btn-primary btn-sm" onclick="handleReviewLeave('${r.id}', 'approved')">Approve</button><button class="btn btn-danger btn-sm" onclick="handleReviewLeave('${r.id}', 'declined')">Decline</button></div>` : '—'}</td>` : ''}
         </tr>
       `).join('') : `<tr><td colspan="${canReview ? 5 : 4}"><div class="empty-state"><strong>No requests here</strong>There are no ${status || 'time off'} requests to show.</div></td></tr>`;
+      applyDemoModeChrome();
     }
 
     function renderPayroll() {
@@ -1041,9 +1167,10 @@
           <div style="font-size:13px; color:var(--muted); margin-bottom:10px;">${esc(d.job_title)} · ${esc(d.department_name || 'General')}</div>
           <div style="font-size:12.5px; color:var(--muted);">Code: ${esc(d.employee_code)} · ${esc(d.location || 'Remote')}</div>
           <div style="font-size:12.5px; color:var(--muted); margin:4px 0 14px;">${fmtRole(d.role)} · Manager: ${esc(d.manager_name || '—')}</div>
-          <div class="row"><button class="btn btn-secondary btn-sm" onclick="copyEmpEmail('${d.id}')">Copy Email</button><a class="btn btn-secondary btn-sm" href="mailto:${encodeURIComponent(d.work_email)}">Email</a>${state.me.role === 'hr_admin' && state.expansionReady ? `<button class="btn btn-secondary btn-sm" onclick="openEditEmployee('${d.id}')">Edit profile</button><button class="btn btn-secondary btn-sm" onclick="openEmploymentHistory('${d.id}')">Job history</button>` : ''}</div>
+          <div class="row"><button class="btn btn-secondary btn-sm" onclick="copyEmpEmail('${d.id}')">Copy Email</button><a class="btn btn-secondary btn-sm" href="mailto:${encodeURIComponent(d.work_email)}">Email</a>${state.me.role === 'hr_admin' && state.expansionReady ? `<button class="btn btn-secondary btn-sm" onclick="openEditEmployee('${d.id}')">Edit profile</button><button class="btn btn-secondary btn-sm" onclick="openEmploymentHistory('${d.id}')">Job history</button>` : ''}${isHR && d.id !== state.me.id ? `<button class="btn btn-danger btn-sm" onclick="openRemoveEmployee('${d.id}')">Remove user</button>` : ''}</div>
         </div>
       `).join('') : '<div class="card">No matching employees found.</div>';
+      applyDemoModeChrome();
     }
 
     function exportDirectoryCSV() {
@@ -1059,6 +1186,28 @@
       if (!emp) return;
       navigator.clipboard.writeText(emp.work_email);
       showToast(`Copied ${emp.work_email}`);
+    }
+
+    function openRemoveEmployee(employeeId) {
+      if (state.demoMode || state.me?.role !== 'hr_admin' || employeeId === state.me.id) return;
+      const employee = state.directory.find((person) => person.id === employeeId);
+      if (!employee) return;
+      openModal(`<div class="card-head"><h2 class="card-title">Remove user from Aurelia</h2><button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button></div><p style="font-size:14px;margin-bottom:10px;"><strong>${esc(employee.first_name)} ${esc(employee.last_name)}</strong> · ${esc(employee.work_email)}</p><div class="alert alert-warn">This removes the employee from the active directory and revokes their Aurelia data access. Their employee record and HR history stay in place. The Supabase Auth account is not deleted, so disable that account separately if needed.</div><form onsubmit="handleRemoveEmployee(event, '${employee.id}')"><label class="row" style="align-items:flex-start;font-size:13px;margin:14px 0;"><input id="remove-confirm" type="checkbox" required style="margin-top:4px;" /><span>I understand that this removes Aurelia access and preserves the HR record.</span></label><div class="row" style="justify-content:flex-end;"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button type="submit" class="btn btn-danger">Remove user</button></div></form>`);
+    }
+
+    async function handleRemoveEmployee(event, employeeId) {
+      event.preventDefault();
+      if (state.demoMode || state.me?.role !== 'hr_admin' || employeeId === state.me.id) return;
+      const employee = state.directory.find((person) => person.id === employeeId);
+      if (!employee || !$('remove-confirm')?.checked) return;
+      const changes = { status: 'terminated', auth_user_id: null, updated_at: new Date().toISOString() };
+      if (state.expansionReady) changes.termination_date = todayIST();
+      const { error } = await db.from('employees').update(changes).eq('id', employeeId);
+      if (error) return showToast(error.message);
+      closeModal();
+      showToast(`${employee.first_name} ${employee.last_name} removed from Aurelia`);
+      await loadWorkspaceData();
+      renderDirectory();
     }
 
     function renderInsights() {
@@ -1681,6 +1830,7 @@
       const type = $('audit-entity')?.value || '';
       const rows = state.auditEvents.filter((event) => (!type || event.entity_type === type) && (`${employeeName(event.actor_id)} ${employeeName(event.employee_id)} ${event.entity_type} ${event.action} ${event.entity_id}`.toLowerCase().includes(q)));
       body.innerHTML = rows.length ? rows.map((event) => `<tr><td>${new Date(event.created_at).toLocaleString()}</td><td>${event.actor_id ? esc(employeeName(event.actor_id)) : 'System'}</td><td>${event.employee_id ? esc(employeeName(event.employee_id)) : '—'}</td><td>${esc(event.entity_type.replace('_',' '))}<div style="font:11px monospace;color:var(--muted);">${esc(event.entity_id || '')}</div></td><td><span class="badge badge-neutral">${esc(event.action)}</span></td><td>${auditDetailsLabel(event)}</td></tr>`).join('') : '<tr><td colspan="6"><div class="empty-state"><strong>No audit events</strong>Workflow changes will appear here as users work.</div></td></tr>';
+      applyDemoModeChrome();
     }
 
     function auditDetailsLabel(event) {
@@ -2062,6 +2212,7 @@
     function togglePayrollMask() {
       state.maskPayroll = !state.maskPayroll;
       renderPayroll();
+      applyDemoModeChrome();
     }
 
     function viewPayslip(id) {
@@ -2241,6 +2392,8 @@
       if (!state.session || !state.me) {
         $('app-shell').classList.add('hidden');
         $('auth-view').classList.remove('hidden');
+        $('demo-mode-label').classList.add('hidden');
+        $('signout-btn').textContent = 'Sign out';
         return;
       }
       $('auth-view').classList.add('hidden');
@@ -2252,6 +2405,25 @@
       $('topbar-title').textContent = routes[routeKey].title;
       document.querySelectorAll('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.route === routeKey));
       routes[routeKey].render();
+      applyDemoModeChrome();
+    }
+
+    function applyDemoModeChrome() {
+      $('demo-mode-label').classList.toggle('hidden', !state.demoMode);
+      $('signout-btn').textContent = state.demoMode ? 'Exit demo' : 'Sign out';
+      $('topbar-add-emp').disabled = state.demoMode;
+      if (!state.demoMode) return;
+
+      $('page-root').querySelectorAll('form input, form select, form textarea, form button').forEach((control) => { control.disabled = true; });
+      $('page-root').querySelectorAll('[onchange]').forEach((control) => {
+        const handler = control.getAttribute('onchange') || '';
+        if (!['filterAttendance()', 'filterDirectory()', 'filterLeaveRequests()', 'filterAudit()'].some((safeFilter) => handler.includes(safeFilter))) control.disabled = true;
+      });
+      $('page-root').querySelectorAll('[onclick]').forEach((control) => {
+        const handler = control.getAttribute('onclick') || '';
+        const safeActions = ['copyEmpEmail(', 'exportDirectoryCSV(', 'exportAttendanceCSV(', 'togglePayrollMask('];
+        if (!safeActions.some((safeAction) => handler.includes(safeAction))) control.disabled = true;
+      });
     }
 
     $('signin-form').addEventListener('submit', async (e) => {
@@ -2281,6 +2453,7 @@
     });
 
     $('signout-btn').addEventListener('click', async () => {
+      if (state.demoMode) return exitDemoMode();
       await db.auth.signOut();
       state.session = null;
       state.me = null;
@@ -2292,7 +2465,7 @@
     window.addEventListener('hashchange', renderCurrentRoute);
 
     (async function init() {
-      if (!isConfigured) {
+      if (!db) {
         $('auth-view').classList.remove('hidden');
         $('config-warning').classList.remove('hidden');
         $('login-email').disabled = true;
