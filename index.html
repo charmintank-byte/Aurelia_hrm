@@ -188,6 +188,7 @@
     }
     .brand { font-size: 30px; padding-bottom: 30px; }
     .nav-list { gap: 5px; }
+    .sidebar > div:first-child { min-height: 0; overflow-y: auto; }
     .nav-item { padding: 12px 14px; border-radius: 10px; }
     .nav-item::before { content: ''; width: 6px; height: 6px; margin-right: 10px; border-radius: 50%; background: rgba(255,255,255,.3); }
     .nav-item.active::before { background: var(--gold); box-shadow: 0 0 0 4px rgba(214,180,108,.15); }
@@ -308,10 +309,16 @@
           <a class="nav-item" href="#overview" data-route="overview">Overview</a>
           <a class="nav-item" href="#attendance" data-route="attendance">Attendance</a>
           <a class="nav-item" href="#leave" data-route="leave">Time off <span id="nav-leave-badge" class="nav-pill hidden">0</span></a>
+          <a class="nav-item" href="#schedule" data-route="schedule">Schedule</a>
           <a class="nav-item" href="#payroll" data-route="payroll">Payroll</a>
+          <a class="nav-item" href="#expenses" data-route="expenses">Expenses</a>
           <a class="nav-item" href="#directory" data-route="directory">Directory</a>
+          <a class="nav-item" href="#services" data-route="services">Self service</a>
+          <a class="nav-item" href="#hiring" data-route="hiring">Hiring &amp; onboarding</a>
+          <a class="nav-item" href="#growth" data-route="growth">Growth &amp; learning</a>
           <a class="nav-item" href="#insights" data-route="insights">Insights</a>
           <a class="nav-item" href="#announcements" data-route="announcements">Announcements</a>
+          <a class="nav-item hidden" id="nav-audit" href="#audit" data-route="audit">Audit trail</a>
           <a class="nav-item" href="#profile" data-route="profile">Profile &amp; Vault</a>
         </nav>
       </div>
@@ -379,15 +386,50 @@
       directory: [],
       documents: [],
       announcements: [],
+      employeeSummary: [],
+      compensationRows: [],
+      employmentHistory: [],
+      tickets: [],
+      expenses: [],
+      holidays: [],
+      shifts: [],
+      companyDocuments: [],
+      documentAcknowledgments: [],
+      benefitPlans: [],
+      benefitEnrollments: [],
+      jobOpenings: [],
+      candidates: [],
+      candidateInterviews: [],
+      onboardingTasks: [],
+      offboardingCases: [],
+      goals: [],
+      courses: [],
+      learningProgress: [],
+      recognitions: [],
+      surveys: [],
+      surveyResponses: [],
+      auditEvents: [],
+      successionPlans: [],
+      expansionReady: false,
+      expansionError: null,
+      mfaFactors: [],
+      mfaPending: null,
       maskPayroll: true,
       shiftTimerId: null
     };
 
     const $ = (id) => document.getElementById(id);
     const esc = (str) => String(str ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
-    const fmtMoney = (n) => state.maskPayroll ? '••••••' : '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const fmtMoney = (n) => state.maskPayroll ? '••••••' : '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const fmtRole = (r) => ({ hr_admin: 'HR Admin', manager: 'Manager', employee: 'Employee' }[r] || r);
     const initials = (f, l) => ((f?.[0] || '') + (l?.[0] || '')).toUpperCase() || '?';
+    const employeeName = (id) => {
+      if (state.me?.id === id) return `${state.me.first_name} ${state.me.last_name}`;
+      const employee = state.directory.find((d) => d.id === id) || state.employeeSummary.find((d) => d.id === id);
+      return employee ? `${employee.first_name} ${employee.last_name}` : 'Employee';
+    };
+    const formatCurrency = (n, currency = 'INR') => Number(n || 0).toLocaleString('en-IN', { style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const featureSetupNotice = () => state.expansionReady ? '' : `<div class="alert alert-warn"><strong>HR modules need the database update.</strong> Run <code>03_hrm_expansion.sql</code> in the Supabase SQL editor after the core setup. ${state.expansionError ? `<span style="display:block;margin-top:4px;">${esc(state.expansionError)}</span>` : ''}</div>`;
 
     function showToast(msg) {
       const el = $('toast');
@@ -408,10 +450,13 @@
     function countWeekdays(startStr, endStr) {
       const s = new Date(startStr + 'T00:00:00'), e = new Date(endStr + 'T00:00:00');
       if (isNaN(s) || isNaN(e) || e < s) return 0;
+      const location = String(state.me?.location || '').toLowerCase();
+      const holidays = new Set((state.holidays || []).filter((h) => h.location === 'All locations' || String(h.location || '').toLowerCase() === location).map((h) => h.holiday_date));
       let days = 0;
       for (let d = new Date(s); d <= e; d.setDate(d.getDate() + 1)) {
         const wd = d.getDay();
-        if (wd !== 0 && wd !== 6) days++;
+        const key = d.toLocaleDateString('en-CA');
+        if (wd !== 0 && wd !== 6 && !holidays.has(key)) days++;
       }
       return days;
     }
@@ -431,18 +476,48 @@
         throw new Error(`Signed in as ${state.session.user.email}, but no row in "employees" matches auth_user_id = ${uid}.`);
       }
       state.me = me;
+      await refreshMfaFactors();
 
-      const [comp, depts, att, bal, reqs, pay, dir, docs, ann] = await Promise.all([
+      const results = await Promise.all([
         db.from('employee_compensation').select('*').eq('employee_id', me.id).maybeSingle(),
         db.from('departments').select('*').order('name'),
-        db.from('attendance_logs').select('*, employee:employees!employee_id(first_name, last_name, employee_code)').order('work_date', { ascending: false }).limit(60),
+        db.from('attendance_logs').select('*').order('work_date', { ascending: false }).limit(60),
         db.from('leave_balances').select('*').eq('employee_id', me.id).order('type'),
-        db.from('leave_requests').select('*, employee:employees!employee_id(first_name, last_name, job_title, employee_code)').order('created_at', { ascending: false }),
-        db.from('payslips').select('*, employee:employees!employee_id(first_name, last_name, employee_code)').order('pay_date', { ascending: false }),
+        db.from('leave_requests').select('*').order('created_at', { ascending: false }),
+        db.from('payslips').select('*').order('pay_date', { ascending: false }),
         db.from('directory_view').select('*').order('first_name'),
         db.from('employee_documents').select('*').eq('employee_id', me.id).order('uploaded_at', { ascending: false }),
-        db.from('announcements').select('*').order('pinned', { ascending: false }).order('created_at', { ascending: false }).limit(20)
+        db.from('announcements').select('*').order('pinned', { ascending: false }).order('created_at', { ascending: false }).limit(20),
+        me.role === 'hr_admin'
+          ? db.from('employees').select('id,first_name,last_name,status,hire_date,termination_date')
+          : db.from('directory_view').select('id,first_name,last_name,status,hire_date'),
+        db.from('employee_compensation').select('employee_id,annual_salary'),
+        db.from('employment_history').select('*').order('effective_from', { ascending: false }),
+        db.from('hr_tickets').select('*').order('created_at', { ascending: false }),
+        db.from('expense_claims').select('*').order('created_at', { ascending: false }),
+        db.from('company_holidays').select('*').order('holiday_date'),
+        db.from('shift_assignments').select('*').order('shift_date', { ascending: false }).limit(180),
+        db.from('company_documents').select('*').order('created_at', { ascending: false }),
+        db.from('document_acknowledgments').select('*'),
+        db.from('benefit_plans').select('*').order('name'),
+        db.from('benefit_enrollments').select('*'),
+        db.from('job_openings').select('*').order('created_at', { ascending: false }),
+        db.from('job_candidates').select('*').order('applied_at', { ascending: false }),
+        db.from('candidate_interviews').select('*').order('scheduled_at'),
+        db.from('onboarding_tasks').select('*').order('due_date'),
+        db.from('offboarding_cases').select('*').order('created_at', { ascending: false }),
+        db.from('performance_goals').select('*').order('due_date'),
+        db.from('learning_courses').select('*').order('title'),
+        db.from('learning_progress').select('*'),
+        db.from('recognitions').select('*').order('created_at', { ascending: false }).limit(40),
+        db.from('pulse_surveys').select('*').order('created_at', { ascending: false }),
+        db.from('pulse_responses').select('*'),
+        db.from('audit_events').select('*').order('created_at', { ascending: false }).limit(250),
+        db.from('succession_plans').select('*').order('review_date')
       ]);
+
+      const [comp, depts, att, bal, reqs, pay, dir, docs, ann] = results;
+      const [empSummary, compRows, history, tickets, expenses, holidays, shifts, companyDocs, docAcks, benefits, enrollments, openings, candidates, interviews, onboarding, offboarding, goals, courses, progress, recognitions, surveys, surveyResponses, auditEvents, successionPlans] = results.slice(9);
 
       state.compensation = comp.data || null;
       state.departments = depts.data || [];
@@ -453,6 +528,33 @@
       state.directory = dir.data || [];
       state.documents = docs.data || [];
       state.announcements = ann.data || [];
+      state.employeeSummary = empSummary.data || [];
+      state.compensationRows = compRows.data || [];
+      state.employmentHistory = history.data || [];
+      state.tickets = tickets.data || [];
+      state.expenses = expenses.data || [];
+      state.holidays = holidays.data || [];
+      state.shifts = shifts.data || [];
+      state.companyDocuments = companyDocs.data || [];
+      state.documentAcknowledgments = docAcks.data || [];
+      state.benefitPlans = benefits.data || [];
+      state.benefitEnrollments = enrollments.data || [];
+      state.jobOpenings = openings.data || [];
+      state.candidates = candidates.data || [];
+      state.candidateInterviews = interviews.data || [];
+      state.onboardingTasks = onboarding.data || [];
+      state.offboardingCases = offboarding.data || [];
+      state.goals = goals.data || [];
+      state.courses = courses.data || [];
+      state.learningProgress = progress.data || [];
+      state.recognitions = recognitions.data || [];
+      state.surveys = surveys.data || [];
+      state.surveyResponses = surveyResponses.data || [];
+      state.auditEvents = auditEvents.data || [];
+      state.successionPlans = successionPlans.data || [];
+      const expansionErrors = results.slice(9).filter((result) => result.error);
+      state.expansionReady = expansionErrors.length === 0;
+      state.expansionError = expansionErrors[0]?.error?.message || null;
 
       // Update chrome & HR-only controls
       $('sb-avatar').textContent = initials(me.first_name, me.last_name);
@@ -460,6 +562,7 @@
       $('sb-role').textContent = fmtRole(me.role);
       $('topbar-role').textContent = fmtRole(me.role);
       $('topbar-add-emp').classList.toggle('hidden', me.role !== 'hr_admin');
+      $('nav-audit').classList.toggle('hidden', me.role !== 'hr_admin');
 
       const pendingApprovals = state.leaveRequests.filter((r) => r.status === 'pending' && r.employee_id !== me.id).length;
       const badge = $('nav-leave-badge');
@@ -489,6 +592,88 @@
     function greeting() {
       const hour = Number(new Intl.DateTimeFormat('en-US', { hour: 'numeric', hourCycle: 'h23', timeZone: 'Asia/Kolkata' }).format(new Date()));
       return hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+    }
+
+    async function refreshMfaFactors() {
+      if (!db) return;
+      try {
+        const { data, error } = await db.auth.mfa.listFactors();
+        if (error) throw error;
+        state.mfaFactors = data?.totp || [];
+      } catch {
+        state.mfaFactors = [];
+      }
+    }
+
+    async function requireMfaBeforeApp() {
+      const { data, error } = await db.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (error) throw error;
+      if (data?.currentLevel !== 'aal1' || data?.nextLevel !== 'aal2') return false;
+      const { data: factors, error: factorsError } = await db.auth.mfa.listFactors();
+      if (factorsError) throw factorsError;
+      const factor = (factors?.totp || []).find((item) => item.status === 'verified');
+      if (!factor) throw new Error('Your account needs a verified authenticator factor. Contact HR or sign in again to finish MFA setup.');
+      const { data: challenge, error: challengeError } = await db.auth.mfa.challenge({ factorId: factor.id });
+      if (challengeError) throw challengeError;
+      state.mfaPending = { factorId: factor.id, challengeId: challenge.id };
+      $('auth-view').classList.remove('hidden');
+      openModal(`<div class="card-head"><h2 class="card-title">Verify your sign-in</h2></div><p style="font-size:13px;color:var(--muted);margin-bottom:16px;">Enter the 6-digit code from your authenticator app to open Aurelia.</p><div id="signin-mfa-error" class="alert alert-danger hidden"></div><form onsubmit="handleSignInMfa(event)"><div class="field"><label>Authenticator code</label><input id="signin-mfa-code" class="input" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus /></div><button class="btn btn-primary" style="width:100%;justify-content:center;" type="submit">Verify and continue</button></form><button class="btn btn-secondary" style="width:100%;justify-content:center;margin-top:10px;" onclick="handleCancelSignInMfa()">Sign out</button>`);
+      $('signin-mfa-code')?.focus();
+      return true;
+    }
+
+    async function handleSignInMfa(e) {
+      e.preventDefault(); const pending = state.mfaPending; if (!pending) return;
+      const errBox = $('signin-mfa-error'); errBox.classList.add('hidden');
+      const { error } = await db.auth.mfa.verify({ factorId: pending.factorId, challengeId: pending.challengeId, code: $('signin-mfa-code').value.trim() });
+      if (error) { errBox.textContent = error.message; errBox.classList.remove('hidden'); return; }
+      state.mfaPending = null;
+      const { data } = await db.auth.getSession(); state.session = data?.session || null;
+      closeModal();
+      try { await loadWorkspaceData(); location.hash = '#overview'; renderCurrentRoute(); }
+      catch (loadError) { $('auth-error').textContent = loadError.message; $('auth-error').classList.remove('hidden'); }
+    }
+
+    async function handleCancelSignInMfa() {
+      state.mfaPending = null; closeModal(); await db.auth.signOut(); state.session = null;
+      $('auth-view').classList.remove('hidden'); $('app-shell').classList.add('hidden');
+    }
+
+    async function handleStartMfaEnrollment() {
+      const existing = state.mfaFactors.find((factor) => factor.status === 'verified');
+      if (existing) return showToast('An authenticator factor is already active.');
+      const { data, error } = await db.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'Aurelia HRM authenticator' });
+      if (error) return showToast(error.message);
+      const qr = data.totp.qr_code;
+      const qrSrc = qr.startsWith('data:image/') ? qr : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(qr)}`;
+      state.mfaPending = { factorId: data.id, secret: data.totp.secret };
+      openModal(`<div class="card-head"><h2 class="card-title">Set up authenticator MFA</h2><button class="btn btn-secondary btn-sm" onclick="handleCancelMfaEnrollment()">Cancel</button></div><p style="font-size:13px;color:var(--muted);margin-bottom:14px;">Scan this QR code with your authenticator app. Enter the current 6-digit code to verify setup.</p><div style="text-align:center;margin:12px 0;"><img src="${esc(qrSrc)}" alt="Authenticator QR code" style="width:200px;height:200px;border:1px solid var(--border);border-radius:10px;padding:8px;background:white;" /></div><div class="field"><label>Manual setup key</label><div class="cred-box" style="word-break:break-all;">${esc(data.totp.secret)}</div></div><div id="enroll-mfa-error" class="alert alert-danger hidden"></div><form onsubmit="handleVerifyMfaEnrollment(event)"><div class="field"><label>6-digit code</label><input id="enroll-mfa-code" class="input" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required /></div><button class="btn btn-primary" style="width:100%;justify-content:center;" type="submit">Verify and enable MFA</button></form>`);
+      $('enroll-mfa-code')?.focus();
+    }
+
+    async function handleVerifyMfaEnrollment(e) {
+      e.preventDefault(); const pending = state.mfaPending; if (!pending?.factorId) return;
+      const challenge = await db.auth.mfa.challenge({ factorId: pending.factorId });
+      if (challenge.error) { const box = $('enroll-mfa-error'); box.textContent = challenge.error.message; box.classList.remove('hidden'); return; }
+      const { error } = await db.auth.mfa.verify({ factorId: pending.factorId, challengeId: challenge.data.id, code: $('enroll-mfa-code').value.trim() });
+      if (error) { const box = $('enroll-mfa-error'); box.textContent = error.message; box.classList.remove('hidden'); return; }
+      state.mfaPending = null;
+      await db.from('employees').update({ two_factor_enabled: true }).eq('id', state.me.id);
+      showToast('Authenticator MFA enabled'); await loadWorkspaceData(); closeModal(); renderCurrentRoute();
+    }
+
+    async function handleCancelMfaEnrollment() {
+      const pending = state.mfaPending; state.mfaPending = null; closeModal();
+      if (pending?.factorId) await db.auth.mfa.unenroll({ factorId: pending.factorId });
+    }
+
+    async function handleRemoveMfa(factorId) {
+      if (!confirm('Remove this authenticator factor from your account?')) return;
+      const { error } = await db.auth.mfa.unenroll({ factorId });
+      if (error) return showToast(error.message);
+      await refreshMfaFactors();
+      await db.from('employees').update({ two_factor_enabled: state.mfaFactors.some((f) => f.status === 'verified') }).eq('id', state.me.id);
+      showToast('Authenticator factor removed'); await loadWorkspaceData(); renderProfile();
     }
 
     function getNextAnniversaries(limit = 3) {
@@ -589,7 +774,7 @@
           <div class="grid-2">
             <div class="card">
               <div class="card-head"><div><div class="section-kicker">${state.me.role === 'employee' ? 'Your requests' : 'Team inbox'}</div><h2 class="card-title">Recent time off</h2></div><a href="#leave" style="font-size:13px; color:var(--forest);">Open requests →</a></div>
-              ${recentRequests.length ? recentRequests.map((r) => `<div class="feed-item"><span class="feed-mark" style="background:${r.status === 'approved' ? '#6f9a78' : r.status === 'declined' ? '#c6746a' : 'var(--gold)'}"></span><div class="feed-copy" style="flex:1;"><div class="row" style="justify-content:space-between;"><strong>${esc(r.employee ? `${r.employee.first_name} ${r.employee.last_name}` : 'Time off request')}</strong><span class="badge ${r.status === 'approved' ? 'badge-ok' : r.status === 'declined' ? 'badge-danger' : 'badge-warn'}">${esc(r.status)}</span></div><p style="text-transform:capitalize;">${esc(r.type)} · ${formatDate(r.start_date)} – ${formatDate(r.end_date)} · ${r.business_days} day${Number(r.business_days) === 1 ? '' : 's'}</p></div></div>`).join('') : '<div class="empty-state"><strong>No requests yet</strong>Your time off requests will show here.</div>'}
+              ${recentRequests.length ? recentRequests.map((r) => `<div class="feed-item"><span class="feed-mark" style="background:${r.status === 'approved' ? '#6f9a78' : r.status === 'declined' ? '#c6746a' : 'var(--gold)'}"></span><div class="feed-copy" style="flex:1;"><div class="row" style="justify-content:space-between;"><strong>${esc(employeeName(r.employee_id))}</strong><span class="badge ${r.status === 'approved' ? 'badge-ok' : r.status === 'declined' ? 'badge-danger' : 'badge-warn'}">${esc(r.status)}</span></div><p style="text-transform:capitalize;">${esc(r.type)} · ${formatDate(r.start_date)} – ${formatDate(r.end_date)} · ${r.business_days} day${Number(r.business_days) === 1 ? '' : 's'}</p></div></div>`).join('') : '<div class="empty-state"><strong>No requests yet</strong>Your time off requests will show here.</div>'}
             </div>
             <div class="card">
               <div class="card-head"><div><div class="section-kicker">People moments</div><h2 class="card-title">Work anniversaries</h2></div><a href="#directory" style="font-size:13px; color:var(--forest);">Meet the team →</a></div>
@@ -621,6 +806,8 @@
       const monthLogs = state.attendance.filter((a) => a.work_date?.startsWith(month));
       const presentCount = monthLogs.filter((a) => a.status === 'present').length;
       const lateCount = monthLogs.filter((a) => a.status === 'late').length;
+      const workedHours = monthLogs.reduce((sum, a) => a.clock_out ? sum + Math.max(0, (new Date(a.clock_out) - new Date(a.clock_in)) / 3600000) : sum, 0);
+      const extraHours = monthLogs.reduce((sum, a) => a.clock_out ? sum + Math.max(0, (new Date(a.clock_out) - new Date(a.clock_in)) / 3600000 - 8) : sum, 0);
       $('page-root').innerHTML = `
         <div class="stack">
           <div class="card row" style="justify-content:space-between;">
@@ -641,9 +828,9 @@
           </div>
 
           <div class="grid-3">
-            <div class="card metric-card"><div class="metric-top"><div class="stat-label">Logged days · ${formatDate(`${month}-01`, { month: 'long' })}</div><span class="metric-icon">◷</span></div><div class="stat-value">${monthLogs.length}</div><div class="stat-sub">Records visible to your role</div></div>
+            <div class="card metric-card"><div class="metric-top"><div class="stat-label">Logged days · ${formatDate(`${month}-01`, { month: 'long' })}</div><span class="metric-icon">◷</span></div><div class="stat-value">${monthLogs.length}</div><div class="stat-sub">About ${workedHours.toFixed(1)} completed hours</div></div>
             <div class="card metric-card"><div class="metric-top"><div class="stat-label">On time</div><span class="metric-icon">✓</span></div><div class="stat-value">${presentCount}</div><div class="stat-sub">Attendance marked present</div></div>
-            <div class="card metric-card"><div class="metric-top"><div class="stat-label">Late arrivals</div><span class="metric-icon">↗</span></div><div class="stat-value">${lateCount}</div><div class="stat-sub">Based on 09:15 IST check-in</div></div>
+            <div class="card metric-card"><div class="metric-top"><div class="stat-label">Late · Extra hours</div><span class="metric-icon">↗</span></div><div class="stat-value">${lateCount} <span style="font:500 13px var(--sans);color:var(--muted);">late</span></div><div class="stat-sub">${extraHours.toFixed(1)} hours above 8h/day · review against policy</div></div>
           </div>
 
           <div class="card">
@@ -674,13 +861,13 @@
       const month = $('att-month')?.value || '';
       const status = $('att-status')?.value || '';
       const rows = state.attendance.filter((a) => {
-        const name = a.employee ? `${a.employee.first_name} ${a.employee.last_name}` : '';
+        const name = employeeName(a.employee_id);
         return (!month || a.work_date?.startsWith(month)) && (!status || a.status === status) && (!q || name.toLowerCase().includes(q));
       });
       body.innerHTML = rows.length ? rows.map((a) => `
         <tr>
           <td><strong>${formatDate(a.work_date, { month: 'short', day: 'numeric', year: 'numeric' })}</strong></td>
-          <td>${esc(a.employee ? `${a.employee.first_name} ${a.employee.last_name}` : '—')}</td>
+          <td>${esc(employeeName(a.employee_id))}</td>
           <td>${a.clock_in ? new Date(a.clock_in).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '—'}</td>
           <td>${a.clock_out ? new Date(a.clock_out).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : 'Active'}</td>
           <td style="text-transform:capitalize;">${esc(a.mode)}</td>
@@ -725,7 +912,7 @@
                   <div class="field"><label>Start Date</label><input id="lv-start" class="input" type="date" min="${todayIST()}" required onchange="updateLeaveDays()" /></div>
                   <div class="field"><label>End Date</label><input id="lv-end" class="input" type="date" min="${todayIST()}" required onchange="updateLeaveDays()" /></div>
                 </div>
-                <div id="lv-days-note" style="font-size:12.5px; color:var(--forest); margin-bottom:12px;">Weekdays are counted automatically. Weekends are skipped.</div>
+                <div id="lv-days-note" style="font-size:12.5px; color:var(--forest); margin-bottom:12px;">Weekends and published company holidays are skipped automatically.</div>
                 <div class="field"><label>Reason</label><textarea id="lv-reason" rows="2" placeholder="Optional note for your manager"></textarea></div>
                 <button class="btn btn-primary" type="submit">Submit Request</button>
               </form>
@@ -754,7 +941,7 @@
       const rows = state.leaveRequests.filter((r) => !status || r.status === status);
       body.innerHTML = rows.length ? rows.map((r) => `
         <tr>
-          <td><strong>${esc(r.employee ? `${r.employee.first_name} ${r.employee.last_name}` : '—')}</strong></td>
+          <td><strong>${esc(employeeName(r.employee_id))}</strong></td>
           <td><span style="text-transform:capitalize;">${esc(r.type)}</span><div style="font-size:12px; color:var(--muted);">${formatDate(r.start_date, { month: 'short', day: 'numeric' })} → ${formatDate(r.end_date, { month: 'short', day: 'numeric', year: 'numeric' })}</div></td>
           <td>${r.business_days}</td>
           <td><span class="badge ${r.status === 'approved' ? 'badge-ok' : r.status === 'declined' ? 'badge-danger' : 'badge-warn'}">${esc(r.status)}</span></td>
@@ -768,15 +955,16 @@
       const isHR = state.me.role === 'hr_admin';
       $('page-root').innerHTML = `
         <div class="stack">
+          ${isHR && !state.expansionReady ? featureSetupNotice() : ''}
           <div class="card row" style="justify-content:space-between;">
             <div>
-              <div class="stat-label">Annual Base Compensation</div>
+              <div class="stat-label">Annual Base Compensation · INR</div>
               <div class="stat-value">${comp ? fmtMoney(comp.annual_salary) : '—'}</div>
-              <div class="stat-sub">${comp ? `Bank: ${esc(comp.bank_name || 'On file')} (•••• ${esc(comp.bank_account_last4 || '0000')}) · 401(k): ${comp.contribution_401k_pct}%` : 'Compensation profile not configured'}</div>
+              <div class="stat-sub">${comp ? `Bank: ${esc(comp.bank_name || 'On file')} (•••• ${esc(comp.bank_account_last4 || '0000')}) · ${state.expansionReady ? `Voluntary PF: ${comp.voluntary_pf_pct || 0}%` : `Retirement preference: ${comp.contribution_401k_pct}%`}` : 'Compensation profile not configured'}</div>
             </div>
             <div class="row">
               <button class="btn btn-secondary" onclick="togglePayrollMask()">${state.maskPayroll ? 'Reveal Figures' : 'Hide Figures'}</button>
-              ${isHR ? `<button class="btn btn-primary" onclick="openIssuePayslipModal()">+ Issue Payslip</button>` : ''}
+              ${isHR ? `<button class="btn btn-primary" onclick="openIssuePayslipModal()" ${state.expansionReady ? '' : 'disabled'}>+ Issue Payslip</button>` : ''}
             </div>
           </div>
 
@@ -789,7 +977,7 @@
                   ${state.payslips.length ? state.payslips.map((p) => `
                     <tr>
                       <td><strong>${esc(p.pay_date)}</strong></td>
-                      <td>${esc(p.employee ? `${p.employee.first_name} ${p.employee.last_name}` : '—')}</td>
+                      <td>${esc(employeeName(p.employee_id))}</td>
                       <td>${esc(p.pay_period_start)} → ${esc(p.pay_period_end)}</td>
                       <td>${fmtMoney(p.gross_pay)}</td>
                       <td><strong>${fmtMoney(p.net_pay)}</strong></td>
@@ -853,7 +1041,7 @@
           <div style="font-size:13px; color:var(--muted); margin-bottom:10px;">${esc(d.job_title)} · ${esc(d.department_name || 'General')}</div>
           <div style="font-size:12.5px; color:var(--muted);">Code: ${esc(d.employee_code)} · ${esc(d.location || 'Remote')}</div>
           <div style="font-size:12.5px; color:var(--muted); margin:4px 0 14px;">${fmtRole(d.role)} · Manager: ${esc(d.manager_name || '—')}</div>
-          <div class="row"><button class="btn btn-secondary btn-sm" onclick="copyEmpEmail('${d.id}')">Copy Email</button><a class="btn btn-secondary btn-sm" href="mailto:${encodeURIComponent(d.work_email)}">Email</a></div>
+          <div class="row"><button class="btn btn-secondary btn-sm" onclick="copyEmpEmail('${d.id}')">Copy Email</button><a class="btn btn-secondary btn-sm" href="mailto:${encodeURIComponent(d.work_email)}">Email</a>${state.me.role === 'hr_admin' && state.expansionReady ? `<button class="btn btn-secondary btn-sm" onclick="openEditEmployee('${d.id}')">Edit profile</button><button class="btn btn-secondary btn-sm" onclick="openEmploymentHistory('${d.id}')">Job history</button>` : ''}</div>
         </div>
       `).join('') : '<div class="card">No matching employees found.</div>';
     }
@@ -878,6 +1066,14 @@
       const todayLogs = state.attendance.filter((a) => a.work_date === today);
       const pending = state.leaveRequests.filter((r) => r.status === 'pending');
       const onLeave = state.directory.filter((d) => d.status === 'on_leave').length;
+      const newHireBoundary = new Date(); newHireBoundary.setDate(newHireBoundary.getDate() - 90);
+      const newHires = state.employeeSummary.filter((e) => e.hire_date && new Date(`${e.hire_date}T00:00:00`) >= newHireBoundary).length;
+      const year = Number(today.slice(0, 4));
+      const exitsThisYear = state.employeeSummary.filter((e) => e.termination_date && Number(e.termination_date.slice(0, 4)) === year).length;
+      const absencesInView = state.attendance.filter((a) => a.status === 'absent' || a.status === 'half_day').length;
+      const hiredCandidates = state.candidates.filter((c) => c.stage === 'hired');
+      const avgTimeToHire = hiredCandidates.length ? Math.round(hiredCandidates.reduce((n, c) => n + Math.max(0, (new Date(c.stage_changed_at) - new Date(c.applied_at)) / 86400000), 0) / hiredCandidates.length) : null;
+      const averageSalary = state.me.role === 'hr_admin' && state.compensationRows.length ? state.compensationRows.reduce((n, c) => n + Number(c.annual_salary), 0) / state.compensationRows.length : null;
       const departmentCounts = state.directory.reduce((acc, d) => {
         const key = d.department_name || 'Unassigned'; acc[key] = (acc[key] || 0) + 1; return acc;
       }, {});
@@ -893,15 +1089,17 @@
       const scope = state.me.role === 'hr_admin' ? 'Organization' : state.me.role === 'manager' ? 'Your team' : 'Your activity';
       $('page-root').innerHTML = `
         <div class="stack">
+          ${featureSetupNotice()}
           <div class="card row" style="justify-content:space-between;">
             <div><div class="section-kicker">People overview</div><h2 class="card-title">Insights</h2><p style="font-size:13px;color:var(--muted);margin-top:4px;">A clear view of ${esc(scope.toLowerCase())}, based on records available to your account.</p></div>
             <span class="badge badge-neutral">${esc(scope)} · ${formatDate(today, { month: 'long', day: 'numeric', year: 'numeric' })}</span>
           </div>
           <div class="grid-3">
-            <div class="card metric-card"><div class="metric-top"><div class="stat-label">People</div><span class="metric-icon">◎</span></div><div class="stat-value">${state.directory.length}</div><div class="stat-sub">Current directory profiles</div></div>
+            <div class="card metric-card"><div class="metric-top"><div class="stat-label">Headcount</div><span class="metric-icon">◎</span></div><div class="stat-value">${state.expansionReady ? state.employeeSummary.filter((e) => e.status !== 'terminated').length : state.directory.length}</div><div class="stat-sub">Current active and on-leave profiles</div></div>
             <div class="card metric-card"><div class="metric-top"><div class="stat-label">Departments</div><span class="metric-icon">▦</span></div><div class="stat-value">${departments.length}</div><div class="stat-sub">Across the directory</div></div>
             <div class="card metric-card"><div class="metric-top"><div class="stat-label">On leave</div><span class="metric-icon">◌</span></div><div class="stat-value">${onLeave}</div><div class="stat-sub">Profiles currently marked on leave</div></div>
           </div>
+          ${state.expansionReady ? `<div class="grid-3"><div class="card metric-card"><div class="stat-label">Hires · 90 days</div><div class="stat-value">${newHires}</div><div class="stat-sub">New employee records</div></div>${state.me.role === 'hr_admin' ? `<div class="card metric-card"><div class="stat-label">Exits · ${year}</div><div class="stat-value">${exitsThisYear}</div><div class="stat-sub">Termination dates recorded this year</div></div>` : ''}<div class="card metric-card"><div class="stat-label">Absence flags</div><div class="stat-value">${absencesInView}</div><div class="stat-sub">Absent or half-day · latest 60 visible logs</div></div></div>` : ''}
           <div class="grid-2">
             <div class="card">
               <div class="card-head"><div><div class="section-kicker">Team shape</div><h2 class="card-title">People by department</h2></div><a href="#directory" style="font-size:13px;color:var(--forest);">View directory →</a></div>
@@ -926,9 +1124,10 @@
             </div>
             <div class="card">
               <div class="card-head"><div><div class="section-kicker">Needs a look</div><h2 class="card-title">Pending time off</h2></div><span class="badge ${pending.length ? 'badge-warn' : 'badge-ok'}">${pending.length} pending</span></div>
-              ${pending.length ? pending.slice(0, 4).map((r) => `<div class="feed-item"><span class="feed-mark"></span><div class="feed-copy"><strong>${esc(r.employee ? `${r.employee.first_name} ${r.employee.last_name}` : 'Time off request')}</strong><p style="text-transform:capitalize;">${esc(r.type)} · ${formatDate(r.start_date)} – ${formatDate(r.end_date)}</p></div></div>`).join('') : '<div class="empty-state"><strong>All clear</strong>No pending requests in your view.</div>'}
+              ${pending.length ? pending.slice(0, 4).map((r) => `<div class="feed-item"><span class="feed-mark"></span><div class="feed-copy"><strong>${esc(employeeName(r.employee_id))}</strong><p style="text-transform:capitalize;">${esc(r.type)} · ${formatDate(r.start_date)} – ${formatDate(r.end_date)}</p></div></div>`).join('') : '<div class="empty-state"><strong>All clear</strong>No pending requests in your view.</div>'}
             </div>
           </div>
+          ${state.expansionReady ? `<div class="grid-3"><div class="card metric-card"><div class="stat-label">Open expense claims</div><div class="stat-value">${state.expenses.filter((c) => c.status === 'pending').length}</div><div class="stat-sub">Within your approval scope</div></div><div class="card metric-card"><div class="stat-label">Hiring speed</div><div class="stat-value">${avgTimeToHire === null ? '—' : avgTimeToHire}<span style="font:500 13px var(--sans);color:var(--muted);">${avgTimeToHire === null ? '' : ' days'}</span></div><div class="stat-sub">Average for completed candidate records</div></div>${state.me.role === 'hr_admin' ? `<div class="card metric-card"><div class="stat-label">Average annual base</div><div class="stat-value" style="font-size:27px;">${fmtMoney(averageSalary)}</div><div class="stat-sub">HR-only · current compensation rows</div></div>` : `<div class="card metric-card"><div class="stat-label">People support</div><div class="stat-value">${state.tickets.filter((t) => t.employee_id === state.me.id && !['resolved','closed'].includes(t.status)).length}</div><div class="stat-sub">Your open HR tickets</div></div>`}</div>` : ''}
         </div>
       `;
     }
@@ -969,9 +1168,585 @@
       renderAnnouncements();
     }
 
+    function renderServices() {
+      if (!state.expansionReady) {
+        $('page-root').innerHTML = `<div class="stack"><div class="card"><div class="section-kicker">Employee support</div><h2 class="card-title">Self service</h2></div>${featureSetupNotice()}</div>`;
+        return;
+      }
+      const isHR = state.me.role === 'hr_admin';
+      const myTickets = state.tickets.filter((t) => t.employee_id === state.me.id);
+      const supportList = isHR ? state.tickets : myTickets;
+      const myTasks = state.onboardingTasks.filter(isOnboardingTaskAssigned);
+      const activeEmployeeIds = new Set(state.directory.map((employee) => employee.id));
+      $('page-root').innerHTML = `
+        <div class="stack">
+          <div class="card row" style="justify-content:space-between;"><div><div class="section-kicker">One place for the day-to-day</div><h2 class="card-title">Employee self service</h2><p style="font-size:13px;color:var(--muted);margin-top:4px;">Get HR help, manage documents, review benefits, and finish your checklist.</p></div><span class="badge badge-ok">Private to your account</span></div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><div><div class="section-kicker">Ask for help</div><h2 class="card-title">HR support tickets</h2></div><span class="badge badge-neutral">${supportList.filter((t) => !['resolved', 'closed'].includes(t.status)).length} open ${isHR ? 'in queue' : 'for you'}</span></div>
+              <form id="ticket-form" onsubmit="handleCreateTicket(event)">
+                <div class="grid-2"><div class="field"><label>Category</label><select id="ticket-category"><option value="payroll">Payroll</option><option value="benefits">Benefits</option><option value="documents">Documents</option><option value="workplace">Workplace</option><option value="other">Other</option></select></div><div class="field"><label>Priority</label><select id="ticket-priority"><option value="normal">Normal</option><option value="low">Low</option><option value="high">High</option></select></div></div>
+                <div class="field"><label>Subject</label><input id="ticket-subject" class="input" maxlength="140" required /></div>
+                <div class="field"><label>How can HR help?</label><textarea id="ticket-description" rows="3" maxlength="4000" required></textarea></div>
+                <button class="btn btn-primary" type="submit">Send to HR</button>
+              </form>
+              <div style="margin-top:18px;">
+                ${supportList.length ? supportList.map((t) => `<div class="feed-item"><span class="feed-mark" style="background:${t.status === 'resolved' || t.status === 'closed' ? '#6f9a78' : 'var(--gold)'}"></span><div class="feed-copy" style="flex:1;"><div class="row" style="justify-content:space-between;"><strong>${esc(isHR ? `${employeeName(t.employee_id)} · ${t.subject}` : t.subject)}</strong><div class="row">${isHR ? `<button class="btn btn-secondary btn-sm" onclick="openTicketUpdate('${t.id}')">Reply</button>` : ''}<span class="badge ${t.status === 'resolved' || t.status === 'closed' ? 'badge-ok' : 'badge-warn'}">${esc(t.status.replace('_', ' '))}</span></div></div><p>${esc(t.category)} · ${formatDate(String(t.created_at).slice(0,10), { month: 'short', day: 'numeric' })}${t.hr_response ? `<br><strong>HR:</strong> ${esc(t.hr_response)}` : ''}</p></div></div>`).join('') : '<div class="empty-state"><strong>No requests submitted</strong>New HR requests and replies will show here.</div>'}
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div><div class="section-kicker">Your checklist</div><h2 class="card-title">Onboarding tasks</h2></div><span class="badge badge-neutral">${myTasks.filter((t) => t.status === 'completed').length}/${myTasks.length} done</span></div>
+              ${myTasks.length ? myTasks.map((task) => `<div class="feed-item"><span class="feed-mark" style="background:${task.status === 'completed' ? '#6f9a78' : 'var(--gold)'}"></span><div class="feed-copy" style="flex:1;"><div class="row" style="justify-content:space-between;"><strong>${esc(task.title)}</strong>${canCompleteOnboardingTask(task) ? `<button class="btn btn-primary btn-sm" onclick="handleCompleteOnboarding('${task.id}')">Mark done</button>` : `<span class="badge ${task.status === 'completed' ? 'badge-ok' : 'badge-neutral'}">${esc(task.status.replace('_', ' '))}</span>`}</div><p>${esc(task.description || 'No extra details')}${task.due_date ? ` · Due ${formatDate(task.due_date, { month: 'short', day: 'numeric' })}` : ''}</p></div></div>`).join('') : '<div class="empty-state"><strong>You’re all set</strong>Any onboarding tasks assigned to you will appear here.</div>'}
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head" style="flex-wrap:wrap;"><div><div class="section-kicker">Policies and shared files</div><h2 class="card-title">Company document hub</h2><p style="font-size:13px;color:var(--muted);margin-top:3px;">Typed-name acknowledgments are recorded with a timestamp.</p></div></div>
+            ${isHR ? `<form class="row" style="margin-bottom:16px;" onsubmit="handleCompanyDocUpload(event)"><input id="company-doc-file" type="file" required style="flex:1;" /><input id="company-doc-title" class="input" placeholder="Document title" required style="max-width:230px;" /><select id="company-doc-category" style="max-width:160px;"><option value="policy">Policy</option><option value="handbook">Handbook</option><option value="contract">Contract</option><option value="certificate">Certificate</option><option value="other">Other</option></select><select id="company-doc-employee" style="max-width:210px;"><option value="">All employees</option>${state.directory.map((employee) => `<option value="${employee.id}">${esc(employee.first_name)} ${esc(employee.last_name)} · private</option>`).join('')}</select><input id="company-doc-expires" class="input" type="date" title="Expiry date" style="max-width:170px;" /><label class="row" style="font-size:12px;"><input id="company-doc-ack" type="checkbox" /> Require acknowledgment</label><button class="btn btn-primary btn-sm" type="submit">Publish file</button></form>` : ''}
+            ${state.companyDocuments.length ? `<div class="table-wrap"><table><thead><tr><th>Document</th><th>Category</th><th>Access</th><th>Expires</th><th>Acknowledgment</th><th>File</th></tr></thead><tbody>${state.companyDocuments.map((doc) => {
+                const ack = state.documentAcknowledgments.find((a) => a.document_id === doc.id && a.employee_id === state.me.id);
+                const acknowledgedCount = state.documentAcknowledgments.filter((a) => a.document_id === doc.id && activeEmployeeIds.has(a.employee_id)).length;
+                const expectedAcknowledgments = doc.employee_id ? Number(activeEmployeeIds.has(doc.employee_id)) : activeEmployeeIds.size;
+                const ackCell = !doc.requires_acknowledgment
+                  ? '<span class="badge badge-neutral">Not required</span>'
+                  : isHR
+                    ? `<span class="badge ${acknowledgedCount >= expectedAcknowledgments ? 'badge-ok' : 'badge-warn'}">${acknowledgedCount}/${expectedAcknowledgments} acknowledged</span>`
+                    : ack ? `<span class="badge badge-ok">Signed ${formatDate(String(ack.signed_at).slice(0,10))}</span>` : `<button class="btn btn-secondary btn-sm" onclick="openDocumentAck('${doc.id}')">Review &amp; sign</button>`;
+                const accessLabel = doc.employee_id ? (isHR ? `Private · ${esc(employeeName(doc.employee_id))}` : 'Private to you') : 'All employees';
+                return `<tr><td><strong>${esc(doc.title)}</strong><div style="font-size:12px;color:var(--muted);">${esc(doc.description || '')}</div></td><td>${esc(doc.category)}</td><td>${accessLabel}</td><td>${doc.expires_on ? expiryLabel(doc.expires_on) : '—'}</td><td>${ackCell}</td><td><button class="btn btn-secondary btn-sm" onclick="handleOpenCompanyDoc('${doc.id}')">Open</button></td></tr>`;
+              }).join('')}</tbody></table></div>` : '<div class="empty-state"><strong>No shared documents yet</strong>Policies and team documents will appear here.</div>'}
+          </div>
+          <div class="card">
+            <div class="card-head"><div><div class="section-kicker">Enrollment</div><h2 class="card-title">Benefits</h2></div></div>
+            ${isHR ? `<form class="grid-3" style="margin-bottom:18px;" onsubmit="handleCreateBenefit(event)"><div class="field"><label>Plan name</label><input id="benefit-name" class="input" required /></div><div class="field"><label>Category</label><select id="benefit-category"><option value="health">Health</option><option value="retirement">Retirement</option><option value="wellbeing">Wellbeing</option><option value="other">Other</option></select></div><div class="field"><label>Employee cost / month (₹)</label><input id="benefit-cost" class="input" type="number" min="0" step="0.01" value="0" /></div><div class="field"><label>Employer cost / month (₹)</label><input id="benefit-employer-cost" class="input" type="number" min="0" step="0.01" value="0" /></div><div class="field"><label>Enrollment opens</label><input id="benefit-opens" class="input" type="date" /></div><div class="field"><label>Enrollment closes</label><input id="benefit-closes" class="input" type="date" /></div><div class="field"><label>Description</label><input id="benefit-description" class="input" /></div><div style="display:flex;align-items:end;"><button class="btn btn-primary" type="submit">Add plan</button></div></form>` : ''}
+            <div class="grid-3">${state.benefitPlans.filter((p) => p.active).map((plan) => {
+                const enrollment = state.benefitEnrollments.find((x) => x.employee_id === state.me.id && x.plan_id === plan.id);
+                const enrollmentOpen = (!plan.enrollment_opens || todayIST() >= plan.enrollment_opens) && (!plan.enrollment_closes || todayIST() <= plan.enrollment_closes);
+                return `<article class="card"><div class="row" style="justify-content:space-between;"><span class="badge badge-neutral">${esc(plan.category)}</span><span class="stat-label">${formatCurrency(plan.employee_cost)} / month</span></div><h3 style="font-size:21px;margin:12px 0 4px;">${esc(plan.name)}</h3><p style="font-size:13px;color:var(--muted);margin-bottom:10px;">${esc(plan.description || 'Contact HR for plan details.')}</p>${plan.enrollment_opens || plan.enrollment_closes ? `<p class="stat-sub" style="margin-bottom:12px;">Enrollment: ${plan.enrollment_opens ? formatDate(plan.enrollment_opens) : 'Open'} – ${plan.enrollment_closes ? formatDate(plan.enrollment_closes) : 'No close date'}</p>` : ''}${enrollment ? `<span class="badge ${enrollment.status === 'enrolled' ? 'badge-ok' : 'badge-warn'}">${esc(enrollment.status)}</span>` : `<button class="btn btn-secondary btn-sm" onclick="handleEnrollBenefit('${plan.id}')" ${enrollmentOpen ? '' : 'disabled'}>${enrollmentOpen ? 'Enroll' : 'Enrollment closed'}</button>`}</article>`;
+              }).join('') || '<div class="empty-state"><strong>No plans available</strong>HR can add benefits when enrollment opens.</div>'}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function expiryLabel(dateValue) {
+      const diff = Math.ceil((new Date(`${dateValue}T00:00:00Z`) - new Date(`${todayIST()}T00:00:00Z`)) / 86400000);
+      if (diff < 0) return `<span class="badge badge-danger">Expired ${formatDate(dateValue)}</span>`;
+      if (diff <= 30) return `<span class="badge badge-warn">Due ${formatDate(dateValue)} · ${diff}d</span>`;
+      return formatDate(dateValue, { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+
+    async function handleCreateTicket(e) {
+      e.preventDefault();
+      const { error } = await db.from('hr_tickets').insert({ employee_id: state.me.id, category: $('ticket-category').value, priority: $('ticket-priority').value, subject: $('ticket-subject').value.trim(), description: $('ticket-description').value.trim() });
+      if (error) return showToast(error.message);
+      showToast('HR ticket sent'); await loadWorkspaceData(); renderServices();
+    }
+
+    function openTicketUpdate(id) {
+      if (state.me.role !== 'hr_admin') return;
+      const ticket = state.tickets.find((x) => x.id === id); if (!ticket) return;
+      openModal(`<div class="card-head"><h2 class="card-title">Update HR ticket</h2><button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button></div><p style="margin-bottom:14px;"><strong>${esc(ticket.subject)}</strong><br><span style="font-size:13px;color:var(--muted);">${esc(employeeName(ticket.employee_id))} · ${esc(ticket.category)}</span></p><form onsubmit="handleTicketUpdate(event, '${ticket.id}')"><div class="field"><label>Status</label><select id="ticket-update-status"><option value="open" ${ticket.status === 'open' ? 'selected' : ''}>Open</option><option value="in_progress" ${ticket.status === 'in_progress' ? 'selected' : ''}>In progress</option><option value="waiting_employee" ${ticket.status === 'waiting_employee' ? 'selected' : ''}>Waiting for employee</option><option value="resolved" ${ticket.status === 'resolved' ? 'selected' : ''}>Resolved</option><option value="closed" ${ticket.status === 'closed' ? 'selected' : ''}>Closed</option></select></div><div class="field"><label>Reply</label><textarea id="ticket-update-response" rows="4">${esc(ticket.hr_response || '')}</textarea></div><button class="btn btn-primary" type="submit">Save response</button></form>`);
+    }
+
+    async function handleTicketUpdate(e, id) {
+      e.preventDefault(); const status = $('ticket-update-status').value;
+      const { error } = await db.from('hr_tickets').update({ status, hr_response: $('ticket-update-response').value.trim(), updated_at: new Date().toISOString(), closed_at: ['resolved', 'closed'].includes(status) ? new Date().toISOString() : null, assigned_to: state.me.id }).eq('id', id);
+      if (error) return showToast(error.message);
+      closeModal(); showToast('Ticket updated'); await loadWorkspaceData(); renderServices();
+    }
+
+    function isOnboardingTaskAssigned(task) {
+      if (state.me.role === 'hr_admin') return task.owner_role === 'hr_admin' || task.employee_id === state.me.id;
+      if (state.me.role === 'manager') return (task.employee_id === state.me.id && task.owner_role === 'employee') || (task.owner_role === 'manager' && state.directory.find((d) => d.id === task.employee_id)?.manager_id === state.me.id);
+      return task.employee_id === state.me.id && task.owner_role === 'employee';
+    }
+
+    function canCompleteOnboardingTask(task) {
+      if (task.status === 'completed') return false;
+      if (state.me.role === 'hr_admin') return true;
+      if (task.employee_id === state.me.id && task.owner_role === 'employee') return true;
+      return state.me.role === 'manager' && task.owner_role === 'manager' && state.directory.find((d) => d.id === task.employee_id)?.manager_id === state.me.id;
+    }
+
+    async function handleCompleteOnboarding(id) {
+      const { error } = await db.from('onboarding_tasks').update({ status: 'completed', completed_at: new Date().toISOString() }).eq('id', id);
+      if (error) return showToast(error.message);
+      showToast('Checklist task completed'); await loadWorkspaceData(); renderServices();
+    }
+
+    async function handleCompanyDocUpload(e) {
+      e.preventDefault(); const file = $('company-doc-file').files[0]; if (!file) return;
+      const path = `${state.me.id}/shared/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const { error: uploadError } = await db.storage.from('hr-documents').upload(path, file);
+      if (uploadError) return showToast(uploadError.message);
+      const { error } = await db.from('company_documents').insert({ employee_id: $('company-doc-employee').value || null, title: $('company-doc-title').value.trim(), category: $('company-doc-category').value, expires_on: $('company-doc-expires').value || null, requires_acknowledgment: $('company-doc-ack').checked, file_path: path, uploaded_by: state.me.id });
+      if (error) { await db.storage.from('hr-documents').remove([path]); return showToast(error.message); }
+      showToast('Company document published'); await loadWorkspaceData(); renderServices();
+    }
+
+    async function handleOpenCompanyDoc(id) {
+      const doc = state.companyDocuments.find((x) => x.id === id); if (!doc) return;
+      const { data, error } = await db.storage.from('hr-documents').createSignedUrl(doc.file_path, 120);
+      if (error) return showToast(error.message); window.open(data.signedUrl, '_blank', 'noopener');
+    }
+
+    function openDocumentAck(id) {
+      const doc = state.companyDocuments.find((x) => x.id === id); if (!doc) return;
+      openModal(`<div class="card-head"><h2 class="card-title">Acknowledge document</h2><button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button></div><p style="font-size:13px;color:var(--muted);margin-bottom:14px;">Review <strong>${esc(doc.title)}</strong>, then enter your name to record your acknowledgment with a timestamp.</p><button class="btn btn-secondary btn-sm" style="margin-bottom:16px;" onclick="handleOpenCompanyDoc('${doc.id}')">Open document</button><form onsubmit="handleDocumentAck(event, '${doc.id}')"><div class="field"><label>Typed name</label><input id="ack-name" class="input" value="${esc(`${state.me.first_name} ${state.me.last_name}`)}" required /></div><label class="row" style="font-size:13px;margin:8px 0 16px;"><input id="ack-confirm" type="checkbox" required /> I have read and acknowledge this document.</label><button class="btn btn-primary" type="submit">Record acknowledgment</button></form>`);
+    }
+
+    async function handleDocumentAck(e, id) {
+      e.preventDefault();
+      const { error } = await db.from('document_acknowledgments').insert({ document_id: id, employee_id: state.me.id, acknowledged_name: $('ack-name').value.trim(), accepted: $('ack-confirm').checked });
+      if (error) return showToast(error.message);
+      closeModal(); showToast('Acknowledgment recorded'); await loadWorkspaceData(); renderServices();
+    }
+
+    async function handleCreateBenefit(e) {
+      e.preventDefault();
+      const { error } = await db.from('benefit_plans').insert({ name: $('benefit-name').value.trim(), category: $('benefit-category').value, employee_cost: Number($('benefit-cost').value || 0), employer_cost: Number($('benefit-employer-cost').value || 0), enrollment_opens: $('benefit-opens').value || null, enrollment_closes: $('benefit-closes').value || null, description: $('benefit-description').value.trim() });
+      if (error) return showToast(error.message);
+      showToast('Benefit plan added'); await loadWorkspaceData(); renderServices();
+    }
+
+    async function handleEnrollBenefit(planId) {
+      const { error } = await db.from('benefit_enrollments').insert({ employee_id: state.me.id, plan_id: planId });
+      if (error) return showToast(error.message);
+      showToast('Enrollment submitted'); await loadWorkspaceData(); renderServices();
+    }
+
+    function renderExpenses() {
+      if (!state.expansionReady) {
+        $('page-root').innerHTML = `<div class="stack"><div class="card"><div class="section-kicker">Spend and reimburse</div><h2 class="card-title">Expenses</h2></div>${featureSetupNotice()}</div>`;
+        return;
+      }
+      const myClaims = state.expenses.filter((c) => c.employee_id === state.me.id);
+      const pending = state.expenses.filter((c) => c.status === 'pending' && c.employee_id !== state.me.id);
+      const canReview = state.me.role === 'manager' || state.me.role === 'hr_admin';
+      const sum = myClaims.filter((c) => c.status !== 'declined').reduce((n, c) => n + Number(c.amount), 0);
+      $('page-root').innerHTML = `
+        <div class="stack">
+          <div class="card row" style="justify-content:space-between;"><div><div class="section-kicker">Out-of-pocket spending</div><h2 class="card-title">Expense claims</h2><p style="font-size:13px;color:var(--muted);margin-top:4px;">Send a claim with a receipt and follow it through approval and reimbursement.</p></div>${canReview ? `<span class="badge badge-warn">${pending.length} waiting in your approval scope</span>` : '<span class="badge badge-neutral">Receipts stay private</span>'}</div>
+          <div class="grid-3"><div class="card metric-card"><div class="stat-label">My claims</div><div class="stat-value">${myClaims.length}</div><div class="stat-sub">Submitted expense reports</div></div><div class="card metric-card"><div class="stat-label">Submitted total</div><div class="stat-value" style="font-size:30px;">${formatCurrency(sum)}</div><div class="stat-sub">Excludes declined claims</div></div><div class="card metric-card"><div class="stat-label">Awaiting review</div><div class="stat-value">${myClaims.filter((c) => c.status === 'pending').length}</div><div class="stat-sub">Your pending claims</div></div></div>
+          <div class="grid-2">
+            <div class="card"><div class="section-kicker">New claim</div><h2 class="card-title" style="margin:3px 0 14px;">Submit an expense</h2><form id="expense-form" onsubmit="handleExpenseSubmit(event)"><div class="grid-2"><div class="field"><label>Category</label><select id="expense-category"><option value="travel">Travel</option><option value="meals">Meals</option><option value="equipment">Equipment</option><option value="training">Training</option><option value="other">Other</option></select></div><div class="field"><label>Currency</label><select id="expense-currency"><option value="INR">INR · ₹</option><option value="USD">USD · $</option><option value="EUR">EUR · €</option></select></div></div><div class="grid-2"><div class="field"><label>Merchant</label><input id="expense-merchant" class="input" placeholder="Store or provider" /></div><div class="field"><label>Spend date</label><input id="expense-date" class="input" type="date" max="${todayIST()}" value="${todayIST()}" required /></div></div><div class="field"><label>Amount</label><input id="expense-amount" class="input" type="number" min="0.01" step="0.01" required /></div><div class="field"><label>Business purpose</label><textarea id="expense-description" rows="3" maxlength="2000" required></textarea></div><div class="field"><label>Receipt (optional)</label><input id="expense-receipt" class="input" type="file" accept="image/*,.pdf" /></div><button class="btn btn-primary" type="submit">Submit claim</button></form></div>
+            <div class="card"><div class="card-head"><div><div class="section-kicker">Follow the status</div><h2 class="card-title">My claims</h2></div><span class="badge badge-neutral">${myClaims.length} total</span></div>${myClaims.length ? `<div class="stack" style="gap:10px;">${myClaims.map((claim) => `<div class="card" style="padding:14px;"><div class="row" style="justify-content:space-between;"><strong>${esc(claim.category)} · ${formatCurrency(claim.amount, claim.currency)}</strong><span class="badge ${claim.status === 'approved' || claim.status === 'reimbursed' ? 'badge-ok' : claim.status === 'declined' ? 'badge-danger' : 'badge-warn'}">${esc(claim.status)}</span></div><div style="font-size:13px;color:var(--muted);margin-top:4px;">${esc(claim.merchant || 'Business expense')} · ${formatDate(claim.spend_date)}${claim.reimbursed_at ? ` · Reimbursed ${formatDate(String(claim.reimbursed_at).slice(0,10))}` : ''}</div><p style="font-size:13px;margin-top:7px;">${esc(claim.description)}</p>${claim.review_note ? `<p style="font-size:12px;color:var(--muted);margin-top:4px;">Reviewer note: ${esc(claim.review_note)}</p>` : ''}${claim.receipt_path ? `<button class="btn btn-secondary btn-sm" style="margin-top:9px;" onclick="handleOpenExpenseReceipt('${claim.id}')">View receipt</button>` : ''}</div>`).join('')}</div>` : '<div class="empty-state"><strong>No claims yet</strong>Your submitted expenses will show here.</div>'}</div>
+          </div>
+          ${canReview ? `<div class="card"><div class="card-head"><div><div class="section-kicker">Manager / HR queue</div><h2 class="card-title">Claims to review</h2></div></div>${pending.length ? `<div class="table-wrap"><table><thead><tr><th>Employee</th><th>Expense</th><th>Reason</th><th>Receipt</th><th>Action</th></tr></thead><tbody>${pending.map((c) => `<tr><td><strong>${esc(employeeName(c.employee_id))}</strong></td><td>${formatCurrency(c.amount, c.currency)}<div style="font-size:12px;color:var(--muted);">${esc(c.category)} · ${formatDate(c.spend_date)}</div></td><td>${esc(c.description)}</td><td>${c.receipt_path ? `<button class="btn btn-secondary btn-sm" onclick="handleOpenExpenseReceipt('${c.id}')">Open</button>` : '—'}</td><td><button class="btn btn-primary btn-sm" onclick="openExpenseReview('${c.id}')">Review</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state"><strong>Queue is clear</strong>No claims are waiting for review.</div>'}</div>` : ''}
+        </div>
+      `;
+    }
+
+    async function handleExpenseSubmit(e) {
+      e.preventDefault(); const file = $('expense-receipt').files[0]; let receiptPath = null;
+      if (file) {
+        if (file.size > 10 * 1024 * 1024) return showToast('Receipt must be 10 MB or smaller.');
+        receiptPath = `${state.me.id}/expense/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+        const { error: uploadError } = await db.storage.from('hr-documents').upload(receiptPath, file);
+        if (uploadError) return showToast(uploadError.message);
+      }
+      const { error } = await db.from('expense_claims').insert({ employee_id: state.me.id, category: $('expense-category').value, merchant: $('expense-merchant').value.trim(), spend_date: $('expense-date').value, amount: Number($('expense-amount').value), currency: $('expense-currency').value, description: $('expense-description').value.trim(), receipt_path: receiptPath });
+      if (error) { if (receiptPath) await db.storage.from('hr-documents').remove([receiptPath]); return showToast(error.message); }
+      showToast('Expense claim submitted'); await loadWorkspaceData(); renderExpenses();
+    }
+
+    async function handleOpenExpenseReceipt(id) {
+      const claim = state.expenses.find((c) => c.id === id); if (!claim?.receipt_path) return;
+      const { data, error } = await db.storage.from('hr-documents').createSignedUrl(claim.receipt_path, 120);
+      if (error) return showToast(error.message); window.open(data.signedUrl, '_blank', 'noopener');
+    }
+
+    function openExpenseReview(id) {
+      const c = state.expenses.find((x) => x.id === id); if (!c) return;
+      openModal(`<div class="card-head"><h2 class="card-title">Review claim</h2><button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button></div><p style="font-size:13px;color:var(--muted);margin-bottom:14px;">${esc(employeeName(c.employee_id))} · ${formatCurrency(c.amount, c.currency)} · ${esc(c.category)}</p><form onsubmit="handleExpenseReview(event, '${c.id}')"><div class="field"><label>Decision</label><select id="expense-review-status"><option value="approved">Approve</option><option value="declined">Decline</option>${state.me.role === 'hr_admin' ? '<option value="reimbursed">Mark reimbursed</option>' : ''}</select></div><div class="field"><label>Note</label><textarea id="expense-review-note" rows="3"></textarea></div><button class="btn btn-primary" type="submit">Save decision</button></form>`);
+    }
+
+    async function handleExpenseReview(e, id) {
+      e.preventDefault(); const status = $('expense-review-status').value;
+      const patch = { status, reviewer_id: state.me.id, review_note: $('expense-review-note').value.trim(), reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+      if (status === 'reimbursed') patch.reimbursed_at = new Date().toISOString();
+      const { error } = await db.from('expense_claims').update(patch).eq('id', id);
+      if (error) return showToast(error.message);
+      closeModal(); showToast(`Claim marked ${status}`); await loadWorkspaceData(); renderExpenses();
+    }
+
+    function renderSchedule() {
+      if (!state.expansionReady) {
+        $('page-root').innerHTML = `<div class="stack"><div class="card"><div class="section-kicker">Plan the work week</div><h2 class="card-title">Schedule</h2></div>${featureSetupNotice()}</div>`;
+        return;
+      }
+      const isHR = state.me.role === 'hr_admin';
+      const today = todayIST();
+      const shifts = state.shifts.filter((s) => s.shift_date >= today).sort((a, b) => a.shift_date.localeCompare(b.shift_date));
+      const upcomingHolidays = state.holidays.filter((h) => h.holiday_date >= today).slice(0, 12);
+      $('page-root').innerHTML = `
+        <div class="stack">
+          <div class="card row" style="justify-content:space-between;"><div><div class="section-kicker">Hybrid and office planning</div><h2 class="card-title">Schedule &amp; holidays</h2><p style="font-size:13px;color:var(--muted);margin-top:4px;">See your assigned shifts and location-specific company holidays.</p></div><span class="badge badge-neutral">Times shown in local office time</span></div>
+          <div class="grid-2">
+            <div class="card"><div class="card-head"><div><div class="section-kicker">Upcoming</div><h2 class="card-title">Company holidays</h2></div><span class="badge badge-neutral">${upcomingHolidays.length} upcoming</span></div>
+              ${isHR ? `<form class="grid-2" style="margin-bottom:18px;" onsubmit="handleAddHoliday(event)"><div class="field"><label>Date</label><input id="holiday-date" class="input" type="date" required /></div><div class="field"><label>Location</label><input id="holiday-location" class="input" value="All locations" required /></div><div class="field"><label>Holiday name</label><input id="holiday-name" class="input" required /></div><div class="field"><label>Notes</label><input id="holiday-notes" class="input" /></div><div><button class="btn btn-primary" type="submit">Add holiday</button></div></form>` : ''}
+              ${upcomingHolidays.length ? upcomingHolidays.map((h) => `<div class="feed-item"><span class="metric-icon" style="width:34px;height:34px;">✦</span><div class="feed-copy" style="flex:1;"><div class="row" style="justify-content:space-between;"><strong>${esc(h.name)}</strong>${isHR ? `<button class="btn btn-danger btn-sm" onclick="handleDeleteHoliday('${h.id}')">Remove</button>` : ''}</div><p>${formatDate(h.holiday_date, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })} · ${esc(h.location)}</p></div></div>`).join('') : '<div class="empty-state"><strong>No upcoming holidays added</strong>Ask HR to publish your office calendar.</div>'}
+            </div>
+            <div class="card"><div class="card-head"><div><div class="section-kicker">Shift plan</div><h2 class="card-title">Assigned shifts</h2></div><span class="badge badge-neutral">${shifts.length} upcoming</span></div>
+              ${isHR ? `<form class="grid-2" style="margin-bottom:18px;" onsubmit="handleAssignShift(event)"><div class="field"><label>Employee</label><select id="shift-employee" required>${state.directory.map((d) => `<option value="${d.id}">${esc(d.first_name)} ${esc(d.last_name)}</option>`).join('')}</select></div><div class="field"><label>Date</label><input id="shift-date" class="input" type="date" min="${today}" required /></div><div class="field"><label>Start</label><input id="shift-start" class="input" type="time" value="09:00" required /></div><div class="field"><label>End</label><input id="shift-end" class="input" type="time" value="17:00" required /></div><div class="field"><label>Work mode</label><select id="shift-mode"><option value="office">Office</option><option value="remote">Remote</option></select></div><div class="field"><label>Note</label><input id="shift-note" class="input" placeholder="Optional" /></div><div><button class="btn btn-primary" type="submit">Assign shift</button></div></form>` : ''}
+              ${shifts.length ? shifts.slice(0, 24).map((s) => `<div class="feed-item"><span class="feed-mark"></span><div class="feed-copy" style="flex:1;"><div class="row" style="justify-content:space-between;"><strong>${esc(employeeName(s.employee_id))}</strong><span class="badge badge-neutral" style="text-transform:capitalize;">${esc(s.mode)}</span></div><p>${formatDate(s.shift_date, { weekday: 'short', month: 'short', day: 'numeric' })} · ${esc(s.starts_at.slice(0,5))}–${esc(s.ends_at.slice(0,5))}${s.notes ? ` · ${esc(s.notes)}` : ''}</p></div></div>`).join('') : '<div class="empty-state"><strong>No shifts assigned</strong>Assigned schedules will appear here.</div>'}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    async function handleAddHoliday(e) {
+      e.preventDefault();
+      const { error } = await db.from('company_holidays').insert({ holiday_date: $('holiday-date').value, name: $('holiday-name').value.trim(), location: $('holiday-location').value.trim(), notes: $('holiday-notes').value.trim(), created_by: state.me.id });
+      if (error) return showToast(error.message);
+      showToast('Holiday added'); await loadWorkspaceData(); renderSchedule();
+    }
+
+    async function handleDeleteHoliday(id) {
+      const { error } = await db.from('company_holidays').delete().eq('id', id);
+      if (error) return showToast(error.message);
+      showToast('Holiday removed'); await loadWorkspaceData(); renderSchedule();
+    }
+
+    async function handleAssignShift(e) {
+      e.preventDefault();
+      if ($('shift-end').value <= $('shift-start').value) return showToast('Shift end must be after the start.');
+      const { error } = await db.from('shift_assignments').upsert({ employee_id: $('shift-employee').value, shift_date: $('shift-date').value, starts_at: $('shift-start').value, ends_at: $('shift-end').value, mode: $('shift-mode').value, notes: $('shift-note').value.trim(), created_by: state.me.id }, { onConflict: 'employee_id,shift_date' });
+      if (error) return showToast(error.message);
+      showToast('Shift assigned'); await loadWorkspaceData(); renderSchedule();
+    }
+
+    function renderHiring() {
+      if (!state.expansionReady) {
+        $('page-root').innerHTML = `<div class="stack"><div class="card"><div class="section-kicker">Talent and lifecycle</div><h2 class="card-title">Hiring &amp; onboarding</h2></div>${featureSetupNotice()}</div>`;
+        return;
+      }
+      const isHR = state.me.role === 'hr_admin';
+      const visibleOpenings = state.jobOpenings.filter((j) => isHR || j.status === 'open' || j.hiring_manager_id === state.me.id);
+      const hired = state.candidates.filter((c) => c.stage === 'hired');
+      const hiringDays = hired.length ? Math.round(hired.reduce((total, c) => total + Math.max(0, (new Date(c.stage_changed_at) - new Date(c.applied_at)) / 86400000), 0) / hired.length) : null;
+      const allTasks = state.onboardingTasks;
+      const openTasks = allTasks.filter((t) => t.status !== 'completed');
+      $('page-root').innerHTML = `
+        <div class="stack">
+          <div class="card row" style="justify-content:space-between;"><div><div class="section-kicker">From first conversation to first day</div><h2 class="card-title">Hiring &amp; onboarding</h2><p style="font-size:13px;color:var(--muted);margin-top:4px;">Manage openings, move candidates through the pipeline, and assign a practical first-week checklist.</p></div><span class="badge badge-neutral">${visibleOpenings.length} visible openings</span></div>
+          <div class="grid-3"><div class="card metric-card"><div class="stat-label">Open roles</div><div class="stat-value">${visibleOpenings.filter((j) => j.status === 'open').length}</div><div class="stat-sub">Accepting applicants</div></div><div class="card metric-card"><div class="stat-label">Candidates</div><div class="stat-value">${state.candidates.length}</div><div class="stat-sub">In your hiring view</div></div><div class="card metric-card"><div class="stat-label">Average time to hire</div><div class="stat-value">${hiringDays === null ? '—' : `${hiringDays}`}<span style="font:500 14px var(--sans);color:var(--muted);"> days</span></div><div class="stat-sub">Applied to hired · available completed cases</div></div></div>
+          ${isHR ? `<div class="card"><div class="card-head"><div><div class="section-kicker">Continuity planning · HR private</div><h2 class="card-title">Succession plans</h2></div></div><form class="grid-3" onsubmit="handleCreateSuccessionPlan(event)"><div class="field"><label>Key role</label><input id="succession-role" class="input" required /></div><div class="field"><label>Current role holder</label><select id="succession-incumbent"><option value="">Not assigned</option>${state.directory.map((d) => `<option value="${d.id}">${esc(d.first_name)} ${esc(d.last_name)}</option>`).join('')}</select></div><div class="field"><label>Potential successor</label><select id="succession-successor" required>${state.directory.map((d) => `<option value="${d.id}">${esc(d.first_name)} ${esc(d.last_name)}</option>`).join('')}</select></div><div class="field"><label>Readiness</label><select id="succession-readiness"><option value="ready_now">Ready now</option><option value="one_to_two_years">1–2 years</option><option value="development">Needs development</option></select></div><div class="field"><label>Review date</label><input id="succession-review" class="input" type="date" /></div><div class="field"><label>Development actions</label><input id="succession-actions" class="input" /></div><div><button class="btn btn-primary" type="submit">Add plan</button></div></form>${state.successionPlans.length ? `<div class="table-wrap" style="margin-top:14px;"><table><thead><tr><th>Role</th><th>Incumbent</th><th>Successor</th><th>Readiness</th><th>Review</th></tr></thead><tbody>${state.successionPlans.map((p) => `<tr><td><strong>${esc(p.role_title)}</strong><div style="font-size:12px;color:var(--muted);">${esc(p.development_actions)}</div></td><td>${p.incumbent_id ? esc(employeeName(p.incumbent_id)) : '—'}</td><td>${esc(employeeName(p.successor_id))}</td><td><span class="badge badge-neutral">${esc(p.readiness.replaceAll('_',' '))}</span></td><td>${p.review_date ? formatDate(p.review_date) : '—'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state"><strong>No succession plans</strong>Keep critical roles and development steps visible to HR.</div>'}</div>` : ''}
+          <div class="grid-2">
+            <div class="card"><div class="card-head"><div><div class="section-kicker">Talent pipeline</div><h2 class="card-title">Open roles</h2></div></div>
+              ${isHR ? `<form id="opening-form" onsubmit="handleCreateOpening(event)"><div class="grid-2"><div class="field"><label>Role title</label><input id="opening-title" class="input" required /></div><div class="field"><label>Department</label><select id="opening-dept"><option value="">Unassigned</option>${state.departments.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></div><div class="field"><label>Hiring manager</label><select id="opening-manager"><option value="">Choose manager</option>${state.directory.filter((d) => d.role !== 'employee').map((d) => `<option value="${d.id}">${esc(d.first_name)} ${esc(d.last_name)}</option>`).join('')}</select></div><div class="field"><label>Location</label><input id="opening-location" class="input" value="Ahmedabad, IN" /></div></div><div class="field"><label>Role overview</label><textarea id="opening-description" rows="3" required></textarea></div><div class="row"><select id="opening-type" style="max-width:160px;"><option value="full_time">Full time</option><option value="contract">Contract</option><option value="internship">Internship</option></select><button class="btn btn-primary" type="submit">Publish opening</button></div></form>` : ''}
+              <div style="margin-top:16px;">${visibleOpenings.length ? visibleOpenings.map((job) => `<article class="card" style="padding:15px;margin-top:9px;"><div class="row" style="justify-content:space-between;"><div><h3 style="font-size:20px;">${esc(job.title)}</h3><p style="font-size:12px;color:var(--muted);">${esc(state.departments.find((d) => d.id === job.department_id)?.name || 'General')} · ${esc(job.location || 'Flexible')} · ${esc(job.employment_type.replace('_', ' '))}</p></div><span class="badge ${job.status === 'open' ? 'badge-ok' : 'badge-neutral'}">${esc(job.status)}</span></div><p style="font-size:13px;margin-top:8px;">${esc(job.description)}</p>${isHR ? `<div class="row" style="margin-top:10px;"><select style="max-width:150px;" onchange="handleOpeningStatus('${job.id}', this.value)"><option value="open" ${job.status === 'open' ? 'selected' : ''}>Open</option><option value="paused" ${job.status === 'paused' ? 'selected' : ''}>Paused</option><option value="closed" ${job.status === 'closed' ? 'selected' : ''}>Closed</option><option value="draft" ${job.status === 'draft' ? 'selected' : ''}>Draft</option></select><span class="stat-sub">Hiring manager: ${esc(job.hiring_manager_id ? employeeName(job.hiring_manager_id) : 'Unassigned')}</span></div>` : ''}</article>`).join('') : '<div class="empty-state"><strong>No openings in this view</strong>HR can publish a role when the team is ready to hire.</div>'}</div>
+            </div>
+            <div class="card"><div class="card-head"><div><div class="section-kicker">Candidates</div><h2 class="card-title">Applicant pipeline</h2></div></div>
+              ${isHR ? `<form id="candidate-form" class="grid-2" onsubmit="handleAddCandidate(event)"><div class="field"><label>Opening</label><select id="candidate-opening" required>${state.jobOpenings.filter((j) => j.status === 'open').map((j) => `<option value="${j.id}">${esc(j.title)}</option>`).join('')}</select></div><div class="field"><label>Candidate name</label><input id="candidate-name" class="input" required /></div><div class="field"><label>Email</label><input id="candidate-email" class="input" type="email" required /></div><div class="field"><label>Phone</label><input id="candidate-phone" class="input" /></div><div class="field"><label>Source</label><select id="candidate-source"><option value="direct">Direct</option><option value="referral">Referral</option><option value="job_board">Job board</option><option value="agency">Agency</option></select></div><div class="field"><label>Resume file</label><input id="candidate-resume" class="input" type="file" accept=".pdf,.doc,.docx" /></div><button class="btn btn-primary" type="submit" ${state.jobOpenings.some((j) => j.status === 'open') ? '' : 'disabled'}>Add applicant</button></form>` : ''}
+              <div class="table-wrap" style="margin-top:16px;"><table><thead><tr><th>Candidate</th><th>Role</th><th>Applied</th><th>Stage</th>${isHR || state.me.role === 'manager' ? '<th>Resume</th><th>Interview</th>' : ''}</tr></thead><tbody>${state.candidates.length ? state.candidates.map((candidate) => {
+                const interview = state.candidateInterviews.filter((i) => i.candidate_id === candidate.id && i.status === 'scheduled' && new Date(i.scheduled_at) >= new Date()).sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at))[0];
+                return `<tr><td><strong>${esc(candidate.full_name)}</strong><div style="font-size:12px;color:var(--muted);">${esc(candidate.email)}</div></td><td>${esc(state.jobOpenings.find((j) => j.id === candidate.opening_id)?.title || 'Opening')}</td><td>${formatDate(String(candidate.applied_at).slice(0,10))}</td><td>${isHR ? `<select aria-label="Candidate stage" onchange="handleCandidateStage('${candidate.id}', this.value)">${['applied','screening','interview','offer','hired','rejected','withdrawn'].map((s) => `<option value="${s}" ${candidate.stage === s ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}</select>` : `<span class="badge badge-neutral">${esc(candidate.stage)}</span>`}</td>${isHR || state.me.role === 'manager' ? `<td>${candidate.resume_path ? `<button class="btn btn-secondary btn-sm" onclick="handleOpenCandidateResume('${candidate.id}')">Open</button>` : '—'}</td><td>${interview ? `<span style="font-size:12px;display:block;margin-bottom:5px;">${new Date(interview.scheduled_at).toLocaleString()}</span>` : ''}<button class="btn btn-secondary btn-sm" onclick="openScheduleInterview('${candidate.id}')">${interview ? 'Reschedule' : 'Schedule'}</button></td>` : ''}</tr>`;
+              }).join('') : `<tr><td colspan="${isHR || state.me.role === 'manager' ? 6 : 4}"><div class="empty-state"><strong>No candidates yet</strong>Applicant details stay visible only to authorized hiring roles.</div></td></tr>`}</tbody></table></div>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="card"><div class="card-head"><div><div class="section-kicker">First weeks</div><h2 class="card-title">Onboarding checklists</h2></div><span class="badge badge-warn">${openTasks.length} open</span></div>
+              ${isHR ? `<form class="grid-2" style="margin-bottom:16px;" onsubmit="handleCreateOnboardingTask(event)"><div class="field"><label>New employee</label><select id="onboard-employee" required>${state.directory.filter((d) => d.status === 'active').map((d) => `<option value="${d.id}">${esc(d.first_name)} ${esc(d.last_name)}</option>`).join('')}</select></div><div class="field"><label>Task owner</label><select id="onboard-owner"><option value="employee">Employee</option><option value="manager">Manager</option><option value="hr_admin">HR</option></select></div><div class="field"><label>Task</label><input id="onboard-title" class="input" required /></div><div class="field"><label>Due date</label><input id="onboard-due" class="input" type="date" /></div><div class="field"><label>Instructions</label><input id="onboard-description" class="input" /></div><div style="display:flex;align-items:end;"><button class="btn btn-primary" type="submit">Add task</button></div></form>` : ''}
+              ${allTasks.length ? allTasks.map((task) => `<div class="feed-item"><span class="feed-mark" style="background:${task.status === 'completed' ? '#6f9a78' : 'var(--gold)'}"></span><div class="feed-copy" style="flex:1;"><div class="row" style="justify-content:space-between;"><strong>${esc(task.title)} · ${esc(employeeName(task.employee_id))}</strong>${canCompleteOnboardingTask(task) ? `<button class="btn btn-primary btn-sm" onclick="handleCompleteOnboarding('${task.id}')">Complete</button>` : `<span class="badge ${task.status === 'completed' ? 'badge-ok' : 'badge-neutral'}">${esc(task.status.replace('_',' '))}</span>`}</div><p>${esc(task.description || task.owner_role)}${task.due_date ? ` · Due ${formatDate(task.due_date)}` : ''}</p></div></div>`).join('') : '<div class="empty-state"><strong>No checklists assigned</strong>New hire tasks will appear here.</div>'}
+            </div>
+            ${isHR ? `<div class="card"><div class="card-head"><div><div class="section-kicker">Exit handoff</div><h2 class="card-title">Offboarding tracker</h2></div></div><form class="grid-2" onsubmit="handleCreateOffboarding(event)"><div class="field"><label>Employee</label><select id="offboard-employee" required>${state.directory.map((d) => `<option value="${d.id}">${esc(d.first_name)} ${esc(d.last_name)}</option>`).join('')}</select></div><div class="field"><label>Last working day</label><input id="offboard-date" class="input" type="date" required /></div><div class="field"><label>Reason</label><input id="offboard-reason" class="input" /></div><div class="field"><label>Notes</label><input id="offboard-notes" class="input" /></div><div><button class="btn btn-primary" type="submit">Open exit checklist</button></div></form><p style="font-size:12px;color:var(--muted);margin:12px 0;">Complete external identity-provider removal first. Finalizing below removes the employee link and blocks Aurelia data access; it does not delete the Supabase Auth user.</p>${state.offboardingCases.map((c) => {
+              const employee = state.employeeSummary.find((e) => e.id === c.employee_id);
+              const finalized = employee?.status === 'terminated';
+              const ready = c.equipment_returned && c.knowledge_transfer_done && c.access_revoked_at && c.final_settlement_status === 'complete' && c.last_working_day <= todayIST();
+              return `<div class="feed-item"><span class="feed-mark"></span><div class="feed-copy" style="flex:1;"><strong>${esc(employeeName(c.employee_id))} · ${formatDate(c.last_working_day)} ${finalized ? '<span class="badge badge-ok">Finalized</span>' : ''}</strong><div class="row" style="margin-top:7px;"><label style="font-size:12px;"><input type="checkbox" ${c.equipment_returned ? 'checked' : ''} onchange="handleOffboardingUpdate('${c.id}', 'equipment_returned', this.checked)" /> Equipment returned</label><label style="font-size:12px;"><input type="checkbox" ${c.knowledge_transfer_done ? 'checked' : ''} onchange="handleOffboardingUpdate('${c.id}', 'knowledge_transfer_done', this.checked)" /> Handoff done</label><label style="font-size:12px;"><input type="checkbox" ${c.access_revoked_at ? 'checked' : ''} onchange="handleOffboardingUpdate('${c.id}', 'access_revoked_at', this.checked)" /> External access removal recorded</label><select onchange="handleOffboardingUpdate('${c.id}', 'final_settlement_status', this.value)"><option value="pending" ${c.final_settlement_status === 'pending' ? 'selected' : ''}>Settlement pending</option><option value="in_progress" ${c.final_settlement_status === 'in_progress' ? 'selected' : ''}>Settlement in progress</option><option value="complete" ${c.final_settlement_status === 'complete' ? 'selected' : ''}>Settlement complete</option></select>${finalized ? '' : ready ? `<button class="btn btn-danger btn-sm" onclick="handleFinalizeOffboarding('${c.id}')">Finalize &amp; remove app access</button>` : `<span class="stat-sub">Complete all handoff items and wait until the last working day to finalize.</span>`}</div></div></div>`;
+            }).join('') || '<p class="stat-sub" style="margin-top:12px;">No exit cases open.</p>'}</div>` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    async function handleCreateOpening(e) {
+      e.preventDefault();
+      const { error } = await db.from('job_openings').insert({ title: $('opening-title').value.trim(), department_id: $('opening-dept').value || null, hiring_manager_id: $('opening-manager').value || null, location: $('opening-location').value.trim(), employment_type: $('opening-type').value, description: $('opening-description').value.trim(), status: 'open', created_by: state.me.id });
+      if (error) return showToast(error.message);
+      showToast('Opening published'); await loadWorkspaceData(); renderHiring();
+    }
+
+    async function handleCreateSuccessionPlan(e) {
+      e.preventDefault();
+      const { error } = await db.from('succession_plans').insert({ role_title: $('succession-role').value.trim(), incumbent_id: $('succession-incumbent').value || null, successor_id: $('succession-successor').value, readiness: $('succession-readiness').value, review_date: $('succession-review').value || null, development_actions: $('succession-actions').value.trim(), created_by: state.me.id });
+      if (error) return showToast(error.message);
+      showToast('Succession plan recorded'); await loadWorkspaceData(); renderHiring();
+    }
+
+    function openScheduleInterview(candidateId) {
+      const candidate = state.candidates.find((c) => c.id === candidateId); if (!candidate) return;
+      const existing = state.candidateInterviews.filter((i) => i.candidate_id === candidateId && i.status === 'scheduled' && new Date(i.scheduled_at) >= new Date()).sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at))[0];
+      const localValue = existing ? new Date(new Date(existing.scheduled_at).getTime() - new Date(existing.scheduled_at).getTimezoneOffset() * 60000).toISOString().slice(0,16) : '';
+      openModal(`<div class="card-head"><h2 class="card-title">${existing ? 'Update' : 'Schedule'} interview</h2><button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button></div><p style="font-size:13px;color:var(--muted);margin-bottom:14px;">${esc(candidate.full_name)} · ${esc(state.jobOpenings.find((j) => j.id === candidate.opening_id)?.title || 'Opening')}</p><form onsubmit="handleSaveInterview(event, '${candidateId}', '${existing?.id || ''}')"><div class="grid-2"><div class="field"><label>Interview type</label><select id="interview-type"><option value="screening">Screening</option><option value="technical">Technical</option><option value="panel">Panel</option><option value="final">Final</option></select></div><div class="field"><label>Interviewer</label><select id="interview-owner">${state.directory.map((d) => `<option value="${d.id}" ${d.id === state.me.id ? 'selected' : ''}>${esc(d.first_name)} ${esc(d.last_name)}</option>`).join('')}</select></div><div class="field"><label>Date and time</label><input id="interview-time" class="input" type="datetime-local" value="${localValue}" required /></div><div class="field"><label>Meeting link or room</label><input id="interview-link" class="input" value="${esc(existing?.meeting_link || '')}" placeholder="Optional" /></div><div class="field"><label>Status</label><select id="interview-status"><option value="scheduled">Scheduled</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></div><div class="field"><label>Notes</label><input id="interview-notes" class="input" value="${esc(existing?.interviewer_notes || '')}" /></div></div><p style="font-size:12px;color:var(--muted);margin-bottom:12px;">Aurelia stores the schedule and link. Calendar invitations are not sent.</p><button class="btn btn-primary" type="submit">Save interview</button></form>`);
+      if (existing) { $('interview-type').value = existing.interview_type; $('interview-status').value = existing.status; }
+    }
+
+    async function handleSaveInterview(e, candidateId, interviewId) {
+      e.preventDefault();
+      const scheduledAt = new Date($('interview-time').value);
+      if (isNaN(scheduledAt) || scheduledAt <= new Date()) return showToast('Choose a future date and time.');
+      const interview = { candidate_id: candidateId, interview_type: $('interview-type').value, interviewer_id: $('interview-owner').value || null, scheduled_at: scheduledAt.toISOString(), meeting_link: $('interview-link').value.trim() || null, status: $('interview-status').value, interviewer_notes: $('interview-notes').value.trim(), created_by: state.me.id };
+      const result = interviewId
+        ? await db.from('candidate_interviews').update(interview).eq('id', interviewId)
+        : await db.from('candidate_interviews').insert(interview);
+      if (result.error) return showToast(result.error.message);
+      closeModal(); showToast('Interview schedule saved'); await loadWorkspaceData(); renderHiring();
+    }
+
+    async function handleOpeningStatus(id, status) {
+      const { error } = await db.from('job_openings').update({ status }).eq('id', id);
+      if (error) return showToast(error.message);
+      showToast('Opening updated'); await loadWorkspaceData(); renderHiring();
+    }
+
+    async function handleAddCandidate(e) {
+      e.preventDefault(); const file = $('candidate-resume').files[0]; let resumePath = null;
+      if (file) {
+        if (file.size > 10 * 1024 * 1024) return showToast('Resume must be 10 MB or smaller.');
+        resumePath = `${state.me.id}/candidates/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+        const { error: uploadError } = await db.storage.from('hr-documents').upload(resumePath, file);
+        if (uploadError) return showToast(uploadError.message);
+      }
+      const { error } = await db.from('job_candidates').insert({ opening_id: $('candidate-opening').value, full_name: $('candidate-name').value.trim(), email: $('candidate-email').value.trim(), phone: $('candidate-phone').value.trim(), source: $('candidate-source').value, resume_path: resumePath });
+      if (error) { if (resumePath) await db.storage.from('hr-documents').remove([resumePath]); return showToast(error.message); }
+      showToast('Candidate added'); await loadWorkspaceData(); renderHiring();
+    }
+
+    async function handleCandidateStage(id, stage) {
+      const { error } = await db.from('job_candidates').update({ stage, stage_changed_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq('id', id);
+      if (error) return showToast(error.message);
+      showToast('Candidate stage updated'); await loadWorkspaceData(); renderHiring();
+    }
+
+    async function handleOpenCandidateResume(id) {
+      const c = state.candidates.find((x) => x.id === id); if (!c?.resume_path) return;
+      const { data, error } = await db.storage.from('hr-documents').createSignedUrl(c.resume_path, 120);
+      if (error) return showToast(error.message); window.open(data.signedUrl, '_blank', 'noopener');
+    }
+
+    async function handleCreateOnboardingTask(e) {
+      e.preventDefault();
+      const { error } = await db.from('onboarding_tasks').insert({ employee_id: $('onboard-employee').value, title: $('onboard-title').value.trim(), owner_role: $('onboard-owner').value, due_date: $('onboard-due').value || null, description: $('onboard-description').value.trim(), created_by: state.me.id });
+      if (error) return showToast(error.message);
+      showToast('Onboarding task assigned'); await loadWorkspaceData(); renderHiring();
+    }
+
+    async function handleCreateOffboarding(e) {
+      e.preventDefault();
+      const { error } = await db.from('offboarding_cases').insert({ employee_id: $('offboard-employee').value, last_working_day: $('offboard-date').value, reason: $('offboard-reason').value.trim(), notes: $('offboard-notes').value.trim(), created_by: state.me.id });
+      if (error) return showToast(error.message);
+      showToast('Exit checklist opened'); await loadWorkspaceData(); renderHiring();
+    }
+
+    async function handleOffboardingUpdate(id, field, value) {
+      const update = { [field]: field === 'access_revoked_at' ? value ? new Date().toISOString() : null : value };
+      const { error } = await db.from('offboarding_cases').update(update).eq('id', id);
+      if (error) return showToast(error.message);
+      showToast('Exit checklist updated'); await loadWorkspaceData(); renderHiring();
+    }
+
+    async function handleFinalizeOffboarding(id) {
+      if (state.me.role !== 'hr_admin') return;
+      const offboarding = state.offboardingCases.find((c) => c.id === id);
+      if (!offboarding) return;
+      const ready = offboarding.equipment_returned && offboarding.knowledge_transfer_done && offboarding.access_revoked_at && offboarding.final_settlement_status === 'complete' && offboarding.last_working_day <= todayIST();
+      if (!ready) return showToast('Complete every exit handoff item before finalizing.');
+      if (!confirm(`Finalize ${employeeName(offboarding.employee_id)} and remove their Aurelia data access?`)) return;
+      const { error } = await db.from('employees').update({ status: 'terminated', termination_date: offboarding.last_working_day, auth_user_id: null, updated_at: new Date().toISOString() }).eq('id', offboarding.employee_id);
+      if (error) return showToast(error.message);
+      showToast('Employee offboarded; Aurelia data access removed'); await loadWorkspaceData(); renderHiring();
+    }
+
+    function renderGrowth() {
+      if (!state.expansionReady) {
+        $('page-root').innerHTML = `<div class="stack"><div class="card"><div class="section-kicker">Learning and engagement</div><h2 class="card-title">Growth &amp; learning</h2></div>${featureSetupNotice()}</div>`;
+        return;
+      }
+      const isHR = state.me.role === 'hr_admin';
+      const canReview = state.me.role !== 'employee';
+      const myGoals = state.goals.filter((g) => g.employee_id === state.me.id);
+      const activeSurveys = state.surveys.filter((s) => s.active && (!s.closes_at || new Date(s.closes_at) >= new Date()));
+      $('page-root').innerHTML = `
+        <div class="stack">
+          <div class="card row" style="justify-content:space-between;"><div><div class="section-kicker">Progress, skills, and appreciation</div><h2 class="card-title">Growth &amp; learning</h2><p style="font-size:13px;color:var(--muted);margin-top:4px;">Keep goals visible, build skills, and recognize helpful work.</p></div><span class="badge badge-neutral">${myGoals.filter((g) => g.status === 'active').length} active goals</span></div>
+          <div class="grid-2">
+            <div class="card"><div class="card-head"><div><div class="section-kicker">Continuous feedback</div><h2 class="card-title">Goals &amp; check-ins</h2></div></div><form class="grid-2" style="margin-bottom:16px;" onsubmit="handleCreateGoal(event)">${canReview ? `<div class="field"><label>Goal owner</label><select id="goal-employee">${state.directory.filter((d) => d.id === state.me.id || state.me.role === 'hr_admin' || d.manager_id === state.me.id).map((d) => `<option value="${d.id}" ${d.id === state.me.id ? 'selected' : ''}>${esc(d.first_name)} ${esc(d.last_name)}</option>`).join('')}</select></div>` : ''}<div class="field"><label>Goal</label><input id="goal-title" class="input" required /></div><div class="field"><label>Target date</label><input id="goal-due" class="input" type="date" /></div><div class="field"><label>How will you measure it?</label><input id="goal-description" class="input" /></div><div style="display:flex;align-items:end;"><button class="btn btn-primary" type="submit">Add goal</button></div></form>
+              ${state.goals.length ? state.goals.map((g) => `<article class="card" style="padding:14px;margin-bottom:9px;"><div class="row" style="justify-content:space-between;"><div><strong>${esc(g.title)}</strong><div style="font-size:12px;color:var(--muted);">${esc(employeeName(g.employee_id))}${g.due_date ? ` · Due ${formatDate(g.due_date)}` : ''}</div></div><span class="badge ${g.status === 'completed' ? 'badge-ok' : g.status === 'paused' ? 'badge-neutral' : 'badge-warn'}">${esc(g.status)}</span></div><p style="font-size:13px;color:var(--muted);margin:8px 0;">${esc(g.description || 'No success measure added.')}</p><div class="row"><div style="flex:1;"><div class="progress-track"><div class="progress-fill" style="width:${g.progress_percent}%"></div></div><div class="stat-sub">${g.progress_percent}% complete</div></div><button class="btn btn-secondary btn-sm" onclick="openGoalEditor('${g.id}')">Update</button></div>${g.manager_feedback ? `<p style="font-size:12px;margin-top:8px;"><strong>Manager note:</strong> ${esc(g.manager_feedback)}</p>` : ''}</article>`).join('') : '<div class="empty-state"><strong>No goals set</strong>Add a goal to keep progress and check-ins in one place.</div>'}
+            </div>
+            <div class="card"><div class="card-head"><div><div class="section-kicker">Learning management</div><h2 class="card-title">Courses &amp; certifications</h2></div></div>
+              ${isHR ? `<form class="grid-2" style="margin-bottom:16px;" onsubmit="handleCreateCourse(event)"><div class="field"><label>Course name</label><input id="course-title" class="input" required /></div><div class="field"><label>Category</label><select id="course-category"><option value="compliance">Compliance</option><option value="skills">Skills</option><option value="leadership">Leadership</option><option value="wellbeing">Wellbeing</option></select></div><div class="field"><label>Duration (hours)</label><input id="course-duration" class="input" type="number" min="0.5" step="0.5" value="1" /></div><div class="field"><label>Due date</label><input id="course-due" class="input" type="date" /></div><div class="field"><label>Details</label><input id="course-description" class="input" /></div><label class="row" style="font-size:12px;"><input id="course-mandatory" type="checkbox" /> Mandatory</label><button class="btn btn-primary" type="submit">Publish course</button></form>` : ''}
+              ${state.courses.filter((c) => c.active).length ? state.courses.filter((c) => c.active).map((course) => {
+                const progress = state.learningProgress.find((p) => p.employee_id === state.me.id && p.course_id === course.id);
+                const percent = progress?.progress_percent || 0;
+                return `<div class="feed-item"><span class="metric-icon" style="width:34px;height:34px;">▤</span><div class="feed-copy" style="flex:1;"><div class="row" style="justify-content:space-between;"><strong>${esc(course.title)}</strong>${course.mandatory ? '<span class="badge badge-warn">Required</span>' : ''}</div><p>${esc(course.category)} · ${course.duration_hours} hours${course.due_date ? ` · Due ${formatDate(course.due_date)}` : ''}</p><div class="row" style="margin-top:7px;"><div class="progress-track" style="flex:1;"><div class="progress-fill" style="width:${percent}%"></div></div><span class="stat-sub">${percent}%</span><button class="btn btn-secondary btn-sm" onclick="advanceCourse('${course.id}', ${percent})">${percent >= 100 ? 'Completed' : percent ? 'Continue' : 'Start'}</button></div></div></div>`;
+              }).join('') : '<div class="empty-state"><strong>No courses published</strong>HR can assign learning and compliance courses.</div>'}
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="card"><div class="card-head"><div><div class="section-kicker">Good work travels</div><h2 class="card-title">Recognition</h2></div></div><form class="grid-2" onsubmit="handleSendRecognition(event)"><div class="field"><label>Recognize</label><select id="recognition-person" required><option value="">Choose teammate</option>${state.directory.filter((d) => d.id !== state.me.id).map((d) => `<option value="${d.id}">${esc(d.first_name)} ${esc(d.last_name)}</option>`).join('')}</select></div><div class="field"><label>Badge</label><select id="recognition-badge"><option>Thank you</option><option>Great collaboration</option><option>Customer care</option><option>Quiet impact</option><option>Innovation</option></select></div><div class="field" style="grid-column:1/-1;"><label>Message</label><textarea id="recognition-message" rows="2" maxlength="800" required placeholder="Share what they did and why it mattered"></textarea></div><button class="btn btn-primary" type="submit">Send recognition</button></form><div style="margin-top:14px;">${state.recognitions.slice(0, 6).map((r) => `<div class="feed-item"><span class="feed-mark"></span><div class="feed-copy"><strong>${esc(employeeName(r.from_employee_id))} recognized ${esc(employeeName(r.to_employee_id))}</strong><p>${esc(r.badge)} · ${esc(r.message)}</p></div></div>`).join('') || '<div class="empty-state"><strong>No recognition yet</strong>Share a specific thank-you with a teammate.</div>'}</div></div>
+            <div class="card"><div class="card-head"><div><div class="section-kicker">Employee voice</div><h2 class="card-title">Pulse surveys</h2></div></div>${isHR ? `<form class="grid-2" style="margin-bottom:16px;" onsubmit="handleCreateSurvey(event)"><div class="field"><label>Survey title</label><input id="survey-title" class="input" required /></div><div class="field"><label>Closes</label><input id="survey-closes" class="input" type="date" /></div><div class="field"><label>Question</label><input id="survey-question" class="input" required /></div><div style="display:flex;align-items:end;"><button class="btn btn-primary" type="submit">Publish pulse</button></div></form>` : ''}${activeSurveys.length ? activeSurveys.map((survey) => {
+                const response = state.surveyResponses.find((r) => r.survey_id === survey.id && r.employee_id === state.me.id);
+                const responseCount = state.surveyResponses.filter((r) => r.survey_id === survey.id);
+                const avg = responseCount.length ? (responseCount.reduce((sum, r) => sum + Number(r.rating), 0) / responseCount.length).toFixed(1) : '—';
+                return `<article class="card" style="padding:14px;margin-bottom:9px;"><strong>${esc(survey.title)}</strong><p style="font-size:13px;color:var(--muted);margin:5px 0 10px;">${esc(survey.question)}</p>${response ? `<span class="badge badge-ok">Your rating: ${response.rating}/5</span>${isHR ? `<span class="stat-sub" style="margin-left:8px;">${avg}/5 average · ${responseCount.length} responses</span>` : ''}` : `<form class="row" onsubmit="handlePulseResponse(event, '${survey.id}')"><label style="font-size:12px;">Your rating</label><select id="pulse-rating-${survey.id}" style="max-width:130px;"><option value="5">5 · Great</option><option value="4">4 · Good</option><option value="3">3 · Okay</option><option value="2">2 · Difficult</option><option value="1">1 · Poor</option></select><input id="pulse-comment-${survey.id}" class="input" style="flex:1;min-width:120px;" placeholder="Optional note" /><button class="btn btn-primary btn-sm" type="submit">Send</button></form>`}<p class="stat-sub" style="margin-top:8px;">Responses are linked to your employee account and visible to HR.</p></article>`;
+              }).join('') : '<div class="empty-state"><strong>No active pulse surveys</strong>When HR opens a survey, it will appear here.</div>'}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function openGoalEditor(id) {
+      const goal = state.goals.find((g) => g.id === id); if (!goal) return;
+      const canManager = state.me.role !== 'employee' && goal.employee_id !== state.me.id;
+      openModal(`<div class="card-head"><h2 class="card-title">Update goal</h2><button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button></div><p style="font-size:13px;color:var(--muted);margin-bottom:14px;">${esc(goal.title)} · ${esc(employeeName(goal.employee_id))}</p><form onsubmit="handleSaveGoal(event, '${goal.id}')"><div class="field"><label>Progress · <span id="goal-progress-label">${goal.progress_percent}%</span></label><input id="goal-progress" type="range" min="0" max="100" step="5" value="${goal.progress_percent}" oninput="$('goal-progress-label').textContent=this.value+'%'" /></div><div class="field"><label>Status</label><select id="goal-status"><option value="active" ${goal.status === 'active' ? 'selected' : ''}>Active</option><option value="paused" ${goal.status === 'paused' ? 'selected' : ''}>Paused</option><option value="completed" ${goal.status === 'completed' ? 'selected' : ''}>Completed</option></select></div>${canManager ? `<div class="field"><label>Manager feedback</label><textarea id="goal-feedback" rows="3">${esc(goal.manager_feedback || '')}</textarea></div>` : ''}<button class="btn btn-primary" type="submit">Save check-in</button></form>`);
+    }
+
+    async function handleCreateGoal(e) {
+      e.preventDefault();
+      const { error } = await db.from('performance_goals').insert({ employee_id: $('goal-employee')?.value || state.me.id, title: $('goal-title').value.trim(), due_date: $('goal-due').value || null, description: $('goal-description').value.trim(), created_by: state.me.id });
+      if (error) return showToast(error.message);
+      showToast('Goal added'); await loadWorkspaceData(); renderGrowth();
+    }
+
+    async function handleSaveGoal(e, id) {
+      e.preventDefault(); const goal = state.goals.find((g) => g.id === id);
+      const update = { progress_percent: Number($('goal-progress').value), status: $('goal-status').value, updated_at: new Date().toISOString() };
+      if (state.me.role === 'hr_admin' || (state.me.role === 'manager' && goal.employee_id !== state.me.id)) update.manager_feedback = $('goal-feedback')?.value.trim() ?? goal.manager_feedback;
+      if (update.status === 'completed') update.progress_percent = 100;
+      const { error } = await db.from('performance_goals').update(update).eq('id', id);
+      if (error) return showToast(error.message);
+      closeModal(); showToast('Goal check-in saved'); await loadWorkspaceData(); renderGrowth();
+    }
+
+    async function handleCreateCourse(e) {
+      e.preventDefault();
+      const { error } = await db.from('learning_courses').insert({ title: $('course-title').value.trim(), category: $('course-category').value, duration_hours: Number($('course-duration').value), due_date: $('course-due').value || null, description: $('course-description').value.trim(), mandatory: $('course-mandatory').checked, created_by: state.me.id });
+      if (error) return showToast(error.message);
+      showToast('Course published'); await loadWorkspaceData(); renderGrowth();
+    }
+
+    async function advanceCourse(courseId, current) {
+      if (Number(current) >= 100) return;
+      const percent = current >= 50 ? 100 : 50;
+      const { error } = await db.from('learning_progress').upsert({ employee_id: state.me.id, course_id: courseId, progress_percent: percent, status: percent === 100 ? 'completed' : 'in_progress', completed_at: percent === 100 ? new Date().toISOString() : null, updated_at: new Date().toISOString() }, { onConflict: 'employee_id,course_id' });
+      if (error) return showToast(error.message);
+      showToast(percent === 100 ? 'Course marked complete' : 'Learning progress saved'); await loadWorkspaceData(); renderGrowth();
+    }
+
+    async function handleSendRecognition(e) {
+      e.preventDefault();
+      const { error } = await db.from('recognitions').insert({ from_employee_id: state.me.id, to_employee_id: $('recognition-person').value, badge: $('recognition-badge').value, message: $('recognition-message').value.trim() });
+      if (error) return showToast(error.message);
+      showToast('Recognition shared'); await loadWorkspaceData(); renderGrowth();
+    }
+
+    async function handleCreateSurvey(e) {
+      e.preventDefault(); const closeDate = $('survey-closes').value;
+      const { error } = await db.from('pulse_surveys').insert({ title: $('survey-title').value.trim(), question: $('survey-question').value.trim(), closes_at: closeDate ? `${closeDate}T23:59:59` : null, created_by: state.me.id });
+      if (error) return showToast(error.message);
+      showToast('Pulse survey published'); await loadWorkspaceData(); renderGrowth();
+    }
+
+    async function handlePulseResponse(e, surveyId) {
+      e.preventDefault();
+      const { error } = await db.from('pulse_responses').insert({ survey_id: surveyId, employee_id: state.me.id, rating: Number($(`pulse-rating-${surveyId}`).value), comment: $(`pulse-comment-${surveyId}`).value.trim() });
+      if (error) return showToast(error.message);
+      showToast('Pulse response sent'); await loadWorkspaceData(); renderGrowth();
+    }
+
+    function renderAudit() {
+      if (state.me.role !== 'hr_admin') {
+        $('page-root').innerHTML = '<div class="card empty-state"><strong>HR admin access required</strong>Workflow audit events are limited to HR administrators.</div>';
+        return;
+      }
+      if (!state.expansionReady) {
+        $('page-root').innerHTML = `<div class="stack"><div class="card"><div class="section-kicker">Compliance and accountability</div><h2 class="card-title">Audit trail</h2></div>${featureSetupNotice()}</div>`;
+        return;
+      }
+      $('page-root').innerHTML = `
+        <div class="stack">
+          <div class="card row" style="justify-content:space-between;"><div><div class="section-kicker">Compliance and accountability</div><h2 class="card-title">Workflow audit trail</h2><p style="font-size:13px;color:var(--muted);margin-top:4px;">Record of changes to employee and HR workflows. Private descriptions and document contents are not copied into the audit log.</p></div><span class="badge badge-neutral">Latest ${state.auditEvents.length} events</span></div>
+          <div class="card"><div class="filter-row" style="margin-bottom:16px;"><input id="audit-search" class="input" style="max-width:320px;" placeholder="Search employee, record, or type" oninput="filterAudit()" /><select id="audit-entity" style="max-width:200px;" onchange="filterAudit()"><option value="">All record types</option>${[...new Set(state.auditEvents.map((x) => x.entity_type))].sort().map((type) => `<option value="${esc(type)}">${esc(type.replace('_',' '))}</option>`).join('')}</select></div><div class="table-wrap"><table><thead><tr><th>When</th><th>Actor</th><th>Employee</th><th>Record</th><th>Action</th><th>Status change</th></tr></thead><tbody id="audit-rows"></tbody></table></div></div>
+        </div>
+      `;
+      filterAudit();
+    }
+
+    function filterAudit() {
+      const body = $('audit-rows'); if (!body) return;
+      const q = ($('audit-search')?.value || '').toLowerCase();
+      const type = $('audit-entity')?.value || '';
+      const rows = state.auditEvents.filter((event) => (!type || event.entity_type === type) && (`${employeeName(event.actor_id)} ${employeeName(event.employee_id)} ${event.entity_type} ${event.action} ${event.entity_id}`.toLowerCase().includes(q)));
+      body.innerHTML = rows.length ? rows.map((event) => `<tr><td>${new Date(event.created_at).toLocaleString()}</td><td>${event.actor_id ? esc(employeeName(event.actor_id)) : 'System'}</td><td>${event.employee_id ? esc(employeeName(event.employee_id)) : '—'}</td><td>${esc(event.entity_type.replace('_',' '))}<div style="font:11px monospace;color:var(--muted);">${esc(event.entity_id || '')}</div></td><td><span class="badge badge-neutral">${esc(event.action)}</span></td><td>${auditDetailsLabel(event)}</td></tr>`).join('') : '<tr><td colspan="6"><div class="empty-state"><strong>No audit events</strong>Workflow changes will appear here as users work.</div></td></tr>';
+    }
+
+    function auditDetailsLabel(event) {
+      const details = event.details || {};
+      const pairs = [['old_status', 'new_status'], ['old_stage', 'new_stage'], ['old_role', 'new_role'], ['old_progress', 'new_progress'], ['old_settlement', 'new_settlement']];
+      const pair = pairs.find(([oldKey, newKey]) => details[oldKey] != null || details[newKey] != null);
+      return pair ? `<span style="font-size:12px;">${esc(details[pair[0]] ?? '—')} → ${esc(details[pair[1]] ?? '—')}</span>` : '—';
+    }
+
+    function openEditEmployee(employeeId) {
+      if (state.me.role !== 'hr_admin') return;
+      const employee = state.directory.find((x) => x.id === employeeId); if (!employee) return;
+      const departmentId = state.departments.find((d) => d.name === employee.department_name)?.id || '';
+      openModal(`<div class="card-head"><h2 class="card-title">Edit employee profile</h2><button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button></div><p style="font-size:13px;color:var(--muted);margin-bottom:14px;">${esc(employee.first_name)} ${esc(employee.last_name)} · ${esc(employee.employee_code)}</p><form onsubmit="handleUpdateEmployee(event, '${employee.id}')"><div class="grid-2"><div class="field"><label>Job title</label><input id="edit-title" class="input" value="${esc(employee.job_title)}" required /></div><div class="field"><label>Department</label><select id="edit-dept"><option value="">Unassigned</option>${state.departments.map((d) => `<option value="${d.id}" ${d.id === departmentId ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></div><div class="field"><label>Manager</label><select id="edit-manager"><option value="">None</option>${state.directory.filter((d) => d.id !== employee.id).map((d) => `<option value="${d.id}" ${d.id === employee.manager_id ? 'selected' : ''}>${esc(d.first_name)} ${esc(d.last_name)} · ${esc(d.job_title)}</option>`).join('')}</select></div><div class="field"><label>Location</label><input id="edit-location" class="input" value="${esc(employee.location || '')}" /></div><div class="field"><label>Phone</label><input id="edit-phone" class="input" value="${esc(employee.phone || '')}" /></div><div class="field"><label>Employment status</label><select id="edit-status"><option value="active" ${employee.status === 'active' ? 'selected' : ''}>Active</option><option value="on_leave" ${employee.status === 'on_leave' ? 'selected' : ''}>On leave</option></select></div><div class="field"><label>Role change effective date</label><input id="edit-effective" class="input" type="date" value="${todayIST()}" /></div></div><button class="btn btn-primary" type="submit">Save employee profile</button></form>`);
+    }
+
+    async function handleUpdateEmployee(e, employeeId) {
+      e.preventDefault();
+      const current = state.directory.find((x) => x.id === employeeId);
+      const next = { job_title: $('edit-title').value.trim(), department_id: $('edit-dept').value || null, manager_id: $('edit-manager').value || null, location: $('edit-location').value.trim(), phone: $('edit-phone').value.trim(), status: $('edit-status').value, updated_at: new Date().toISOString() };
+      const roleChanged = state.expansionReady && current && (current.job_title !== next.job_title || current.department_name !== state.departments.find((d) => d.id === next.department_id)?.name || current.manager_id !== next.manager_id || current.location !== next.location);
+      const effective = $('edit-effective').value || todayIST();
+      const currentHistory = state.employmentHistory.filter((h) => h.employee_id === employeeId && !h.effective_to).sort((a, b) => b.effective_from.localeCompare(a.effective_from))[0];
+      if (roleChanged && currentHistory && effective < currentHistory.effective_from) return showToast('The role change date cannot be before the current history record.');
+      const { error } = await db.from('employees').update(next).eq('id', employeeId);
+      if (error) return showToast(error.message);
+      let historyWarning = '';
+      if (roleChanged) {
+        if (currentHistory && currentHistory.effective_from === effective) {
+          const { error: historyError } = await db.from('employment_history').update({ job_title: next.job_title, department_id: next.department_id, manager_id: next.manager_id, location: next.location, change_note: 'Employee profile updated' }).eq('id', currentHistory.id);
+          if (historyError) historyWarning = historyError.message;
+        } else {
+          if (currentHistory) {
+            const previous = new Date(`${effective}T00:00:00Z`); previous.setUTCDate(previous.getUTCDate() - 1);
+            const { error: closeError } = await db.from('employment_history').update({ effective_to: previous.toISOString().slice(0,10) }).eq('id', currentHistory.id);
+            if (closeError) historyWarning = closeError.message;
+          }
+          if (!historyWarning) {
+            const { error: historyError } = await db.from('employment_history').insert({ employee_id: employeeId, job_title: next.job_title, department_id: next.department_id, manager_id: next.manager_id, location: next.location, effective_from: effective, created_by: state.me.id, change_note: 'Employee profile updated' });
+            if (historyError) historyWarning = historyError.message;
+          }
+        }
+      }
+      closeModal(); showToast(historyWarning ? `Profile saved; job history needs review: ${historyWarning}` : 'Employee profile updated'); await loadWorkspaceData(); renderDirectory();
+    }
+
+    function openEmploymentHistory(employeeId) {
+      if (state.me.role !== 'hr_admin') return;
+      const employee = state.directory.find((x) => x.id === employeeId); if (!employee) return;
+      const history = state.employmentHistory.filter((h) => h.employee_id === employeeId);
+      openModal(`<div class="card-head"><h2 class="card-title">Job history · ${esc(employee.first_name)} ${esc(employee.last_name)}</h2><button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button></div><div class="stack" style="gap:8px;margin-bottom:18px;">${history.length ? history.map((h) => `<div class="card" style="padding:13px;"><strong>${esc(h.job_title)}</strong><div style="font-size:12px;color:var(--muted);">${esc(state.departments.find((d) => d.id === h.department_id)?.name || 'General')} · ${formatDate(h.effective_from)}${h.effective_to ? ` – ${formatDate(h.effective_to)}` : ' – Present'}</div>${h.change_note ? `<p style="font-size:13px;margin-top:5px;">${esc(h.change_note)}</p>` : ''}</div>`).join('') : '<div class="empty-state"><strong>No history recorded</strong>Add the employee’s prior role or a role change below.</div>'}</div><form onsubmit="handleAddEmploymentHistory(event, '${employee.id}')"><h3 style="font-size:20px;margin-bottom:12px;">Add role record</h3><div class="grid-2"><div class="field"><label>Job title</label><input id="history-title" class="input" required /></div><div class="field"><label>Department</label><select id="history-department"><option value="">Unassigned</option>${state.departments.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></div><div class="field"><label>Effective from</label><input id="history-from" class="input" type="date" required /></div><div class="field"><label>Effective to</label><input id="history-to" class="input" type="date" /></div><div class="field"><label>Location</label><input id="history-location" class="input" /></div><div class="field"><label>Manager</label><select id="history-manager"><option value="">None</option>${state.directory.filter((d) => d.id !== employee.id).map((d) => `<option value="${d.id}">${esc(d.first_name)} ${esc(d.last_name)}</option>`).join('')}</select></div></div><div class="field"><label>Change note</label><textarea id="history-note" rows="2"></textarea></div><button class="btn btn-primary" type="submit">Save job history</button></form>`);
+    }
+
+    async function handleAddEmploymentHistory(e, employeeId) {
+      e.preventDefault();
+      const { error } = await db.from('employment_history').insert({ employee_id: employeeId, job_title: $('history-title').value.trim(), department_id: $('history-department').value || null, effective_from: $('history-from').value, effective_to: $('history-to').value || null, location: $('history-location').value.trim(), manager_id: $('history-manager').value || null, change_note: $('history-note').value.trim(), created_by: state.me.id });
+      if (error) return showToast(error.message);
+      showToast('Job history saved'); await loadWorkspaceData(); closeModal(); renderCurrentRoute();
+    }
+
     function renderProfile() {
       const m = state.me;
-      const pct = state.compensation ? Number(state.compensation.contribution_401k_pct) : 6;
+      const pct = state.expansionReady
+        ? Number(state.compensation?.voluntary_pf_pct ?? 0)
+        : Number(state.compensation?.contribution_401k_pct ?? 6);
+      const myHistory = state.employmentHistory.filter((h) => h.employee_id === m.id);
       $('page-root').innerHTML = `
         <div class="grid-2">
           <div class="card">
@@ -981,26 +1756,30 @@
               <div class="field"><label>Phone</label><input id="pf-phone" class="input" value="${esc(m.phone || '')}" /></div>
               <div class="field"><label>Emergency Contact Name</label><input id="pf-em-name" class="input" value="${esc(m.emergency_contact_name || '')}" /></div>
               <div class="field"><label>Emergency Contact Phone</label><input id="pf-em-phone" class="input" value="${esc(m.emergency_contact_phone || '')}" /></div>
-              <label class="row" style="margin:12px 0; font-size:13.5px;">
-                <input id="pf-2fa" type="checkbox" ${m.two_factor_enabled ? 'checked' : ''} /> Enable 2FA security preference
+              <label class="row" style="margin:12px 0 16px; font-size:13.5px;">
+                <input id="pf-alerts" type="checkbox" ${m.login_alerts_enabled ? 'checked' : ''} /> I prefer email alerts on new sign-ins
               </label>
-              <label class="row" style="margin-bottom:16px; font-size:13.5px;">
-                <input id="pf-alerts" type="checkbox" ${m.login_alerts_enabled ? 'checked' : ''} /> Email alerts on new sign-in
-              </label>
+              <p style="font-size:12px;color:var(--muted);margin:-8px 0 14px;">This saves your preference. Email delivery needs a connected notification service.</p>
               <button class="btn btn-primary" type="submit">Save Profile</button>
             </form>
           </div>
 
           <div class="stack">
             <div class="card">
-              <h2 class="card-title" style="margin-bottom:10px;">401(k) Contribution</h2>
-              <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">Employees may adjust retirement contributions; base salary remains HR-locked at the database layer.</p>
+              <div class="card-head"><div><div class="section-kicker">Account security</div><h2 class="card-title">Authenticator MFA</h2></div><span class="badge ${state.mfaFactors.some((f) => f.status === 'verified') ? 'badge-ok' : 'badge-warn'}">${state.mfaFactors.some((f) => f.status === 'verified') ? 'Enabled' : 'Not enabled'}</span></div>
+              <p style="font-size:13px;color:var(--muted);margin-bottom:14px;">Add a time-based authenticator code. Aurelia will ask for it at sign-in after setup.</p>
+              ${state.mfaFactors.length ? state.mfaFactors.map((factor) => `<div class="row" style="justify-content:space-between;padding:8px 0;"><span style="font-size:13px;">${esc(factor.friendly_name || 'Authenticator')} · <span class="badge ${factor.status === 'verified' ? 'badge-ok' : 'badge-warn'}">${esc(factor.status)}</span></span><button class="btn btn-danger btn-sm" onclick="handleRemoveMfa('${factor.id}')">Remove</button></div>`).join('') : ''}
+              ${state.mfaFactors.some((f) => f.status === 'verified') ? '' : '<button class="btn btn-primary" onclick="handleStartMfaEnrollment()">Set up authenticator</button>'}
+            </div>
+            <div class="card">
+              <h2 class="card-title" style="margin-bottom:10px;">${state.expansionReady ? 'Voluntary PF contribution' : 'Retirement contribution'}</h2>
+              <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">${state.expansionReady ? 'Set your voluntary PF preference. Statutory PF, PT, and TDS amounts are entered on the payslip by HR.' : 'Employees may adjust this contribution preference; base salary remains HR-locked at the database layer.'}</p>
               <div class="row" style="justify-content:space-between; margin-bottom:8px;">
                 <span>Contribution Rate</span>
-                <strong id="k401-val">${pct}%</strong>
+                <strong id="retirement-val">${pct}%</strong>
               </div>
-              <input id="k401-range" type="range" min="0" max="25" step="0.5" value="${pct}" style="width:100%; margin-bottom:14px;" oninput="$('k401-val').textContent = this.value + '%'" />
-              <button class="btn btn-secondary" onclick="handleSave401k()">Update 401(k)</button>
+              <input id="retirement-range" type="range" min="0" max="25" step="0.5" value="${pct}" style="width:100%; margin-bottom:14px;" oninput="$('retirement-val').textContent = this.value + '%'" />
+              <button class="btn btn-secondary" onclick="handleSaveRetirement()">Save contribution</button>
             </div>
 
             <div class="card">
@@ -1008,16 +1787,22 @@
               <p style="font-size:13px; color:var(--muted); margin-bottom:14px;">Stored privately in Supabase Storage (<code>hr-documents</code>) with signed expiring links.</p>
               <form class="row" style="margin-bottom:16px;" onsubmit="handleUploadDoc(event)">
                 <input id="doc-file" type="file" required style="flex:1;" />
+                ${state.expansionReady ? '<input id="doc-expires" class="input" type="date" title="Expiry date" style="max-width:170px;" />' : ''}
                 <button class="btn btn-primary btn-sm" type="submit">Upload</button>
               </form>
               <div class="stack" style="gap:8px;">
                 ${state.documents.length ? state.documents.map((doc) => `
                   <div class="row" style="justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--stone);">
-                    <span style="font-size:13.5px; font-weight:500;">${esc(doc.title)}</span>
+                    <span style="font-size:13.5px; font-weight:500;">${esc(doc.title)}${doc.expires_on ? `<span style="display:block;font-size:12px;font-weight:400;">Expires ${expiryLabel(doc.expires_on)}</span>` : ''}</span>
                     <button class="btn btn-secondary btn-sm" onclick="handleOpenDoc('${doc.id}')">Open</button>
                   </div>
                 `).join('') : '<p style="font-size:13px; color:var(--muted);">No files uploaded yet.</p>'}
               </div>
+            </div>
+            <div class="card">
+              <div class="section-kicker">Employment record</div><h2 class="card-title" style="margin:3px 0 10px;">My job history</h2>
+              <p style="font-size:13px;color:var(--muted);margin-bottom:12px;">Current role: ${esc(m.job_title)} · ${esc(m.department?.name || 'General')} · Joined ${formatDate(m.hire_date, { month: 'short', day: 'numeric', year: 'numeric' })}</p>
+              ${myHistory.length ? myHistory.map((h) => `<div class="feed-item"><span class="feed-mark"></span><div class="feed-copy"><strong>${esc(h.job_title)}</strong><p>${esc(state.departments.find((d) => d.id === h.department_id)?.name || 'General')} · ${formatDate(h.effective_from)}${h.effective_to ? ` – ${formatDate(h.effective_to)}` : ' – Present'}${h.change_note ? ` · ${esc(h.change_note)}` : ''}</p></div></div>`).join('') : '<div class="empty-state" style="padding:18px 0;"><strong>No previous role changes on file</strong>HR will add them when needed.</div>'}
             </div>
           </div>
         </div>
@@ -1100,7 +1885,7 @@
             <div class="field"><label>Location</label><input id="ne-loc" class="input" value="Ahmedabad, IN" /></div>
           </div>
           <div class="grid-2">
-            <div class="field"><label>Annual Salary ($)</label><input id="ne-salary" class="input" type="number" min="0" step="100" value="95000" required /></div>
+          <div class="field"><label>Annual Salary (₹)</label><input id="ne-salary" class="input" type="number" min="0" step="100" value="95000" required /></div>
             <div class="field">
               <label>Account Setup</label>
               <select id="ne-mode" onchange="toggleOnboardingMode()">
@@ -1229,7 +2014,7 @@
       const rows = [['Date', 'Employee', 'Clock In', 'Clock Out', 'Mode', 'Status']];
       state.attendance.forEach((a) => rows.push([
         a.work_date,
-        a.employee ? `${a.employee.first_name} ${a.employee.last_name}` : '',
+        employeeName(a.employee_id),
         a.clock_in, a.clock_out || '', a.mode, a.status
       ]));
       const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
@@ -1246,7 +2031,7 @@
       const days = countWeekdays(start, end);
       $('lv-days-note').textContent = days > 0
         ? `Calculated business days: ${days}`
-        : start && end ? 'End date must be on or after start date.' : 'Weekdays are counted automatically. Weekends are skipped.';
+        : start && end ? 'No business days in that range, or end date is before start.' : 'Weekends and published company holidays are skipped automatically.';
     }
 
     async function handleLeaveSubmit(e) {
@@ -1291,11 +2076,16 @@
         </div>
         <p style="font-size:13px; color:var(--muted); margin-bottom:16px;">Period: ${esc(p.pay_period_start)} to ${esc(p.pay_period_end)}</p>
         <table>
+          ${Number(p.bonus || 0) ? `<tr><td>Bonus</td><td style="text-align:right;">+${fmtMoney(p.bonus)}</td></tr>` : ''}
           <tr><td>Gross Pay</td><td style="text-align:right;"><strong>${fmtMoney(p.gross_pay)}</strong></td></tr>
           <tr><td>Federal Tax</td><td style="text-align:right;">-${fmtMoney(p.federal_tax)}</td></tr>
           <tr><td>State Tax</td><td style="text-align:right;">-${fmtMoney(p.state_tax)}</td></tr>
           <tr><td>401(k) Contribution</td><td style="text-align:right;">-${fmtMoney(p.deduction_401k)}</td></tr>
           <tr><td>Health Insurance</td><td style="text-align:right;">-${fmtMoney(p.health_insurance)}</td></tr>
+          <tr><td>Provident Fund (PF)</td><td style="text-align:right;">-${fmtMoney(p.pf_deduction)}</td></tr>
+          <tr><td>Professional Tax (PT)</td><td style="text-align:right;">-${fmtMoney(p.pt_deduction)}</td></tr>
+          <tr><td>Tax Deducted at Source (TDS)</td><td style="text-align:right;">-${fmtMoney(p.tds_deduction)}</td></tr>
+          <tr><td>Other Deductions</td><td style="text-align:right;">-${fmtMoney(p.other_deductions)}</td></tr>
           <tr><td><strong>Net Pay</strong></td><td style="text-align:right; font-size:16px;"><strong>${fmtMoney(p.net_pay)}</strong></td></tr>
         </table>
         <div class="row" style="margin-top:18px; justify-content:flex-end;">
@@ -1306,6 +2096,7 @@
     }
 
     function openIssuePayslipModal() {
+      if (!state.expansionReady) return showToast('Run 03_hrm_expansion.sql before issuing statutory payslips.');
       openModal(`
         <div class="card-head">
           <h2 class="card-title">Issue Payslip (HR)</h2>
@@ -1324,8 +2115,19 @@
           </div>
           <div class="grid-2">
             <div class="field"><label>Pay Date</label><input id="ps-date" class="input" type="date" required /></div>
-            <div class="field"><label>Gross Pay ($)</label><input id="ps-gross" class="input" type="number" step="0.01" required /></div>
+            <div class="field"><label>Gross Pay (₹)</label><input id="ps-gross" class="input" type="number" min="0" step="0.01" required oninput="updatePayslipPreview()" /></div>
           </div>
+          <div class="grid-2">
+            <div class="field"><label>Bonus (₹)</label><input id="ps-bonus" class="input" type="number" min="0" step="0.01" value="0" oninput="updatePayslipPreview()" /></div>
+            <div class="field"><label>Provident Fund · PF (₹)</label><input id="ps-pf" class="input" type="number" min="0" step="0.01" value="0" oninput="updatePayslipPreview()" /></div>
+          </div>
+          <div class="grid-3">
+            <div class="field"><label>Professional Tax · PT (₹)</label><input id="ps-pt" class="input" type="number" min="0" step="0.01" value="0" oninput="updatePayslipPreview()" /></div>
+            <div class="field"><label>TDS (₹)</label><input id="ps-tds" class="input" type="number" min="0" step="0.01" value="0" oninput="updatePayslipPreview()" /></div>
+            <div class="field"><label>Other Deductions (₹)</label><input id="ps-other" class="input" type="number" min="0" step="0.01" value="0" oninput="updatePayslipPreview()" /></div>
+          </div>
+          <div id="ps-preview" class="alert alert-ok">Net pay preview: ₹0.00</div>
+          <p style="font-size:12px;color:var(--muted);margin:-4px 0 14px;">Enter approved payroll amounts. PF, PT, and TDS are recorded as supplied; this workspace does not calculate statutory liability.</p>
           <button class="btn btn-primary" type="submit">Create Payslip</button>
         </form>
       `);
@@ -1334,18 +2136,22 @@
     async function handleIssuePayslip(e) {
       e.preventDefault();
       const gross = Number($('ps-gross').value);
-      const fed = +(gross * 0.18).toFixed(2);
-      const st = +(gross * 0.04).toFixed(2);
-      const k401 = +(gross * 0.08).toFixed(2);
-      const health = 220;
-      const net = +(gross - fed - st - k401 - health).toFixed(2);
+      const bonus = Number($('ps-bonus').value || 0);
+      const pf = Number($('ps-pf').value || 0);
+      const pt = Number($('ps-pt').value || 0);
+      const tds = Number($('ps-tds').value || 0);
+      const other = Number($('ps-other').value || 0);
+      const net = +(gross + bonus - pf - pt - tds - other).toFixed(2);
+      if (net < 0) return showToast('Deductions cannot be greater than gross pay plus bonus.');
       const { error } = await db.from('payslips').insert({
         employee_id: $('ps-emp').value,
         pay_period_start: $('ps-start').value,
         pay_period_end: $('ps-end').value,
         pay_date: $('ps-date').value,
-        gross_pay: gross, federal_tax: fed, state_tax: st,
-        deduction_401k: k401, health_insurance: health, net_pay: net
+        gross_pay: gross, bonus,
+        federal_tax: 0, state_tax: 0, deduction_401k: 0, health_insurance: 0,
+        pf_deduction: pf, pt_deduction: pt, tds_deduction: tds, other_deductions: other,
+        net_pay: net
       });
       if (error) return showToast(error.message);
       closeModal();
@@ -1354,13 +2160,22 @@
       renderPayroll();
     }
 
+    function updatePayslipPreview() {
+      const read = (id) => Number($(id)?.value || 0);
+      const net = read('ps-gross') + read('ps-bonus') - read('ps-pf') - read('ps-pt') - read('ps-tds') - read('ps-other');
+      const preview = $('ps-preview');
+      if (preview) {
+        preview.textContent = `Net pay preview: ₹${net.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        preview.className = `alert ${net < 0 ? 'alert-danger' : 'alert-ok'}`;
+      }
+    }
+
     async function handleSaveProfile(e) {
       e.preventDefault();
       const { error } = await db.from('employees').update({
         phone: $('pf-phone').value,
         emergency_contact_name: $('pf-em-name').value,
         emergency_contact_phone: $('pf-em-phone').value,
-        two_factor_enabled: $('pf-2fa').checked,
         login_alerts_enabled: $('pf-alerts').checked,
         updated_at: new Date().toISOString()
       }).eq('id', state.me.id);
@@ -1369,11 +2184,12 @@
       await loadWorkspaceData();
     }
 
-    async function handleSave401k() {
-      const val = Number($('k401-range').value);
-      const { error } = await db.from('employee_compensation').update({ contribution_401k_pct: val }).eq('employee_id', state.me.id);
+    async function handleSaveRetirement() {
+      const val = Number($('retirement-range').value);
+      const field = state.expansionReady ? 'voluntary_pf_pct' : 'contribution_401k_pct';
+      const { error } = await db.from('employee_compensation').update({ [field]: val }).eq('employee_id', state.me.id);
       if (error) return showToast(error.message);
-      showToast(`401(k) updated to ${val}%`);
+      showToast(`Contribution preference saved at ${val}%`);
       await loadWorkspaceData();
     }
 
@@ -1384,9 +2200,9 @@
       const path = `${state.me.id}/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
       const { error: upErr } = await db.storage.from('hr-documents').upload(path, file);
       if (upErr) return showToast(upErr.message);
-      const { error: dbErr } = await db.from('employee_documents').insert({
-        employee_id: state.me.id, title: file.name, category: 'personal', file_path: path
-      });
+      const documentRow = { employee_id: state.me.id, title: file.name, category: 'personal', file_path: path };
+      if (state.expansionReady && $('doc-expires')?.value) documentRow.expires_on = $('doc-expires').value;
+      const { error: dbErr } = await db.from('employee_documents').insert(documentRow);
       if (dbErr) return showToast(dbErr.message);
       showToast('Document uploaded');
       await loadWorkspaceData();
@@ -1408,10 +2224,16 @@
       overview:  { title: 'Overview', render: renderOverview },
       attendance:{ title: 'Attendance', render: renderAttendance },
       leave:     { title: 'Time off', render: renderLeave },
+      schedule:  { title: 'Schedule & Holidays', render: renderSchedule },
       payroll:   { title: 'Payroll', render: renderPayroll },
+      expenses:  { title: 'Expenses', render: renderExpenses },
       directory: { title: 'Employee Directory', render: renderDirectory },
+      services:  { title: 'Employee Self Service', render: renderServices },
+      hiring:    { title: 'Hiring & Onboarding', render: renderHiring },
+      growth:    { title: 'Growth & Learning', render: renderGrowth },
       insights:  { title: 'People Insights', render: renderInsights },
       announcements: { title: 'Announcements', render: renderAnnouncements },
+      audit:     { title: 'Workflow Audit Trail', render: renderAudit },
       profile:   { title: 'Profile & Vault', render: renderProfile }
     };
 
@@ -1445,6 +2267,7 @@
         });
         if (error) throw error;
         state.session = data.session;
+        if (await requireMfaBeforeApp()) return;
         await loadWorkspaceData();
         location.hash = '#overview';
         renderCurrentRoute();
@@ -1481,6 +2304,7 @@
       if (data?.session) {
         state.session = data.session;
         try {
+          if (await requireMfaBeforeApp()) return;
           await loadWorkspaceData();
         } catch (err) {
           $('auth-error').textContent = err.message;
